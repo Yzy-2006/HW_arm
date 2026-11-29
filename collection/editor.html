@@ -193,6 +193,10 @@ main {
   border-bottom: 1px solid #d9dfdc
 }
 
+.review-actions {
+  margin-top: 10px
+}
+
 .position {
   min-width: 180px;
   font-variant-numeric: tabular-nums
@@ -494,7 +498,6 @@ dialog::backdrop {
 <div id="identity" class="muted" role="status"></div>
 <section class="collaboration">
 <div class="row"><label>负责人 <input id="reviewer" maxlength="200" placeholder="姓名 / 工号"></label><label>分工起始 <input id="scopeStart" type="number" min="0" value="0"></label><label>结束 <input id="scopeEnd" type="number" min="0" value="0"></label><button id="assign">添加分工范围</button><label><input id="onlyAssigned" type="checkbox">只看分工范围</label></div>
-<div class="row"><button id="reviewed" class="primary">标记本条已完成</button><button id="unreview">重新检查本条</button><button id="unassign">移出本条分工</button><span id="reviewStatus"></span></div>
 <div id="coverage" class="muted"></div>
 </section>
 <div class="workspace">
@@ -502,12 +505,27 @@ dialog::backdrop {
 <div class="row viewbar"><label>Episode <select id="episode" aria-label="Episode"></select></label><span id="busy" role="status"></span><span class="muted" id="datasetMeta"></span></div>
 <div id="cameras" class="cameras"></div>
 <div class="transport">
-<div class="row"><button class="icon" id="prev" title="上一帧" aria-label="上一帧">&#10094;</button><button class="icon" id="play" title="播放 / 暂停" aria-label="播放 / 暂停">&#9654;</button><button class="icon" id="next" title="下一帧" aria-label="下一帧">&#10095;</button><span class="position" id="position">—</span><span class="grow"></span><select id="speed" aria-label="播放速度"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select><label><input id="skip" type="checkbox">跳过删除区间</label></div>
+<div class="row">
+<div class="row" role="group" aria-label="播放控制">
+<button class="icon" id="prevEpisode" title="上一条 Episode" aria-label="上一条 Episode" disabled>&#9198;&#65038;</button>
+<button class="icon" id="prev" title="上一帧" aria-label="上一帧">&#10094;</button>
+<button class="icon" id="play" title="播放 / 暂停" aria-label="播放 / 暂停">&#9654;</button>
+<button class="icon" id="next" title="下一帧" aria-label="下一帧">&#10095;</button>
+<button class="icon" id="nextEpisode" title="下一条 Episode" aria-label="下一条 Episode" disabled>&#9197;&#65038;</button>
+</div>
+<span class="position" id="position">—</span><span class="grow"></span><select id="speed" aria-label="播放速度"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select><label><input id="skip" type="checkbox">跳过删除区间</label>
+</div>
 <div class="timeline"><div class="marks" id="marks"></div><input id="seek" type="range" min="0" max="0" value="0" step="1" aria-label="时间轴"></div>
 <div class="row"><label>帧 <input id="frame" type="number" min="0" value="0" aria-label="当前帧"></label><span id="time" class="muted"></span></div>
 </div>
 <div class="selection-inputs"><label>起始帧（含）<input id="start" type="number" min="0" value="0"></label><button id="markStart">标记起点</button><label>结束帧（含）<input id="end" type="number" min="0" value="0"></label><button id="markEnd">标记终点</button><button class="danger" id="add">添加删除区间</button></div>
 <div class="row"><button class="danger" id="deleteEpisode">删除整条 Episode</button><button class="icon" id="undo" title="撤销上次区间修改" aria-label="撤销">&#8630;</button><button id="clear">清空本条标记</button></div>
+<div class="row review-actions">
+<button id="reviewed" class="primary">标记本条已完成</button>
+<button id="unreview">重新检查本条</button>
+<button id="unassign">移出本条分工</button>
+<span id="reviewStatus"></span>
+</div>
 </section>
 <aside class="sidebar"><header><h2>删除区间</h2><span class="muted" id="rangeCount"></span></header><ul class="intervals" id="intervals"></ul><div class="summary"><div>删除帧<strong id="removed">0</strong></div><div>保留帧<strong id="retained">0</strong></div><div>输出段<strong id="segments">0</strong></div></div></aside>
 </div>
@@ -715,6 +733,15 @@ function stats(index) {
   }
 }
 
+function adjacentEpisode(direction) {
+  if (!data) return null;
+  const onlyAssigned = $('onlyAssigned').checked;
+  for (let index = ep + direction; index >= 0 && index < data.episodes.length; index += direction) {
+    if (!onlyAssigned || assigned.includes(index)) return index;
+  }
+  return null;
+}
+
 function refresh() {
   if (!data) return;
   const list = ranges(),
@@ -788,6 +815,8 @@ function refresh() {
   $('export').disabled = jobRunning || sums.removed === data.total_frames || missing.length > 0 || data
     .identity?.state !== 'done';
   $('undo').disabled = !history.length;
+  $('prevEpisode').disabled = adjacentEpisode(-1) === null;
+  $('nextEpisode').disabled = adjacentEpisode(1) === null;
   for (const option of $('episode').options) {
     const n = stats(+option.value).removed;
     const i = +option.value;
@@ -856,6 +885,12 @@ async function selectEpisode() {
   $('end').value = 0;
   refresh();
   await show(0)
+}
+async function stepEpisode(direction) {
+  const target = adjacentEpisode(direction);
+  if (target === null) return;
+  $('episode').value = target;
+  await selectEpisode();
 }
 async function install(dataset, explicitEdits) {
   if (!dataset) return;
@@ -926,6 +961,8 @@ $('load').onsubmit = action(async event => {
   }))
 });
 $('episode').onchange = action(selectEpisode);
+$('prevEpisode').onclick = action(() => stepEpisode(-1));
+$('nextEpisode').onclick = action(() => stepEpisode(1));
 $('seek').oninput = action(() => {
   stop();
   return show(+$('seek').value)
@@ -1152,7 +1189,7 @@ $('assign').onclick = action(() => {
   stash();
   refresh();
 });
-$('reviewed').onclick = action(() => {
+$('reviewed').onclick = action(async () => {
   if (!data) return;
   if (!$('reviewer').value.trim()) throw Error('请先填写负责人');
   history.push(snapshot());
@@ -1160,6 +1197,7 @@ $('reviewed').onclick = action(() => {
   reviewed[ep] = true;
   stash();
   refresh();
+  await stepEpisode(1);
 });
 $('unreview').onclick = () => {
   if (data) {

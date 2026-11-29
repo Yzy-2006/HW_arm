@@ -122,11 +122,12 @@ def test_pi05_protocol_round_trip():
     assert recv_packet(sock) == {"type": "health", "ok": True}
 
 
-def test_openpi_checkpoint_layout_is_detected(tmp_path):
-    (tmp_path / "inference.py").write_text("# published OpenPI entry point\n")
-    assert _is_openpi_checkpoint(tmp_path)
+@pytest.mark.parametrize("entry", ["inference.py", "inference_fold_towel_1123.py"])
+def test_openpi_checkpoint_layout_is_detected(tmp_path, entry):
+    (tmp_path / entry).write_text("# published OpenPI entry point\n")
+    assert _is_openpi_checkpoint(tmp_path, entry)
     (tmp_path / "config.json").write_text("{}\n")
-    assert not _is_openpi_checkpoint(tmp_path)
+    assert not _is_openpi_checkpoint(tmp_path, entry)
 
 
 def test_encos_limits_and_low_pd_have_14_joints():
@@ -372,6 +373,7 @@ def bridge(monkeypatch, tmp_path, request):
     config["bridge"]["max_joint_step_rad"] = 0.02
     config["bridge"]["interpolation"] = {"enabled": False}
     config["bridge"]["replan_interval_s"] = 0.25
+    config["bridge"]["action_rate_hz"] = 30
     config["bridge"]["intervention"] = {"enabled": False}
     # These tests isolate inference timing, not physical motion limits.
     config["bridge"]["motion_safety"] = {"max_velocity_rad_s": 100, "max_acceleration_rad_s2": 100000}

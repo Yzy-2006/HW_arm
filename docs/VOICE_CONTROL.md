@@ -23,6 +23,13 @@ sudo apt-get install python3.12-venv python3.12-dev portaudio19-dev build-essent
 .venv-voice/bin/python -m pip install -r requirements-voice.txt
 ```
 
+如果已经按旧版本安装并在下载模型时看到 `httpx2`、`process() takes no keyword arguments`，
+执行下面的修复命令后再下载：
+
+```bash
+.venv-voice/bin/python -m pip install --force-reinstall "huggingface_hub==0.36.0"
+```
+
 使用 CPU int8 的 faster-whisper small，不需要安装 PyTorch。
 首次运行会下载模型；离线使用时将 `config/voice_control.yaml` 的
 `audio.model_name` 改为已下载的 faster-whisper 模型目录。
@@ -62,6 +69,10 @@ make voice VOICE_ARGS="--dry-run"
 
 默认选择系统默认麦克风。可在 YAML 中指定 `input_device_name: UACDemoV1.0`，
 或设置 `input_device_index`；数字编号优先。音量阈值可调整 `rms_threshold`。
+
+当前配置将结束静音判定设为 0.35 秒、beam size 设为 1，适合短口令的低延迟识别。
+如果出现截断或误识别，可将 `silence_sec` 调回 0.6、`beam_size` 调回 5；
+如果 CPU 推理仍慢，可使用更小的 faster-whisper 模型目录替换 `model_name`，准确率会下降。
 
 回零服务失败或超时后保持禁止启动，修复原因后再次说“停止”以重试。
 超时前的开始口令会丢弃。Ctrl-C 或语音线程出错会结束语音启动的 motion，

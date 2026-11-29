@@ -18,6 +18,31 @@ ACTION_NAMES = JOINT_NAMES[:7] + ["left_gripper_closed"] + JOINT_NAMES[7:] + ["r
 REQUIRED = {"q": 14, "dq": 14, "joint_target": 14, "tcp": 12,
             "tcp_target": 12, "gripper_state": 4}
 
+
+def joint_delta_thresholds(default, overrides=None):
+    """Resolve per-joint thresholds in the same order as the raw q vector."""
+    if overrides is None:
+        overrides = {}
+    if not isinstance(overrides, dict):
+        raise ValueError("min_joint_delta_rad_by_joint must map joint names to thresholds")
+    for name in overrides:
+        if name not in JOINT_NAMES:
+            raise ValueError(f"Unknown joint in min_joint_delta_rad_by_joint: {name}")
+
+    def checked(value, label):
+        try:
+            threshold = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{label} must be finite and nonnegative") from exc
+        if isinstance(value, bool) or not math.isfinite(threshold) or threshold < 0:
+            raise ValueError(f"{label} must be finite and nonnegative")
+        return threshold
+
+    fallback = checked(default, "min_joint_delta_rad")
+    return tuple(checked(overrides[name], f"Threshold for {name}") if name in overrides else fallback
+                 for name in JOINT_NAMES)
+
+
 # 检查向量的长度和数据是否合法
 def finite_vector(values, size):
     result = [float(x) for x in values]

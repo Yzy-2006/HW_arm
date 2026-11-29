@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import yaml
 
-from core import AsyncEpisodeWriter, StreamCache
+from core import AsyncEpisodeWriter, StreamCache, joint_delta_thresholds
 from ros_capture import feedback_qos, feedback_event_callbacks, make_feedback_group
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -265,6 +265,10 @@ def make_node(config, cameras, *, show_opencv=False, start_guard=None, control_c
     from std_msgs.msg import Int8MultiArray, Bool
     from sensor_msgs.msg import Image
     from std_srvs.srv import SetBool, Trigger
+
+    thresholds = joint_delta_thresholds(config.get("min_joint_delta_rad", 0.0),
+                                        config.get("min_joint_delta_rad_by_joint"))
+    motion_joints = [(index, threshold) for index, threshold in enumerate(thresholds) if threshold > 0]
 
     class Recorder(Node):
         def __init__(self):
@@ -577,19 +581,10 @@ def make_node(config, cameras, *, show_opencv=False, start_guard=None, control_c
                 if any(self.camera_ids.get(name) == value for name, value in ids.items()):
                     self.diagnostics.duplicate_skips += 1
                     return  # Never label the same camera exposure as a fresh image.
-                min_joint_delta = float(config.get("min_joint_delta_rad", 0.0))
-                if min_joint_delta < 0:
-                    raise ValueError("min_joint_delta_rad must be nonnegative")
-                joint_delta = (
-                    max(abs(current - previous) for current, previous in zip(sample["q"], self.last_saved_q))
-                    if self.last_saved_q is not None else float("inf")
-                )
-                gripper_changed = (
-                    self.last_saved_gripper_state is not None
-                    and sample["gripper_state"] != self.last_saved_gripper_state
-                )
-                if (self.last_saved_q is not None and min_joint_delta > 0
-                        and joint_delta < min_joint_delta and not gripper_changed):
+                if (self.last_saved_q is not None and motion_joints
+                        and sample["gripper_state"] == self.last_saved_gripper_state
+                        and not any(abs(sample["q"][i] - self.last_saved_q[i]) >= threshold
+                                    for i, threshold in motion_joints)):
                     self.diagnostics.motion_skips += 1
                     self.motion_skip_pending = True
                     return  # Keep sampling until the next meaningful motion.

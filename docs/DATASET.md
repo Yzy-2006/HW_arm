@@ -37,9 +37,22 @@
 
 ROS 各话题和三台 USB 相机没有共享硬件触发。本采集器进行最新样本对齐并检查接收时间，
 **不是严格硬件同步**。没有 header 的 FK/夹爪消息只能记录到达时间。
-采样目标 30 Hz。重复相机帧不会作为新帧写入；当 `recording.yaml` 配置了
-`min_joint_delta_rad` 时，相邻已保存帧之间最大关节绝对变化小于该阈值的采样也不会写入。
-这种关节停顿过滤不会推进“上一条已保存帧”，采集会继续等待下一条满足阈值的样本；夹爪状态变化会强制保留。
+采样目标 30 Hz。重复相机帧不会作为新帧写入。启用关节停顿过滤后，当前采样与上一条已保存帧
+比较，任一参与判断的实测关节达到自己的位移阈值，或夹爪的反馈或目标状态发生变化，就保留该帧。
+跳过的采样不会更新比较基准。
+
+`recording.yaml` 中 `min_joint_delta_rad` 是默认阈值，
+`min_joint_delta_rad_by_joint` 可以按关节名覆盖，单位均为 rad。例如：
+
+```yaml
+min_joint_delta_rad: 0.01
+min_joint_delta_rad_by_joint:
+  left_joint_1: 0.02
+  right_joint_7: 0.005
+```
+
+关节名为 `left_joint_1` 至 `left_joint_7` 和 `right_joint_1` 至 `right_joint_7`。
+阈值为 0 的关节不参与判断。所有有效阈值都为 0 时关闭停顿过滤。
 真正的采集间隙超限仍会中止片段并保留原始证据。
 
 录制过程中每 2 秒输出一次 `Capture diagnostics`，保存或中止时额外输出一次。
@@ -56,7 +69,7 @@ ROS 各话题和三台 USB 相机没有共享硬件触发。本采集器进行�
 `step` 是二者之差，`age_ms` 是采样检查时该相机帧到达采集进程后经过的时间，
 不含随后写盘的耗时；中止日志改为使用中止检查时的相机信息。
 `duplicate_skips` 记录因任一路相机帧号未更新而跳过的采样次数。
-`motion_skips` 记录因关节变化小于 `min_joint_delta_rad` 而跳过的采样次数。
+`motion_skips` 记录所有参与判断的关节变化均低于各自阈值且夹爪状态未变而跳过的采样次数。
 采样 FPS、平均值、最大值和跳过次数从当前 episode 开始累计；中止时尽可能读取相机线程的最新帧号。
 相机的 `arrival_ms(last/max)` 是接收线程连续收到图像的主机时间间隔，
 `device_interval_ms` 是连续收到图像的设备时间戳间隔，`receiver_frame_gaps` 是接收时帧号跳过的累计数量。
@@ -66,7 +79,7 @@ ROS 各话题和三台 USB 相机没有共享硬件触发。本采集器进行�
 写盘耗时应与 `writer_queue` 的积压一起看，后台单次写入较慢不等于采样被同步阻塞。
 诊断不改变采集阈值。
 
-录制配置快照中 `min_joint_delta_rad > 0` 的片段，导出时将已保存帧逐帧写入，
+录制配置快照中至少有一个有效关节阈值大于 0 的片段，导出时将已保存帧逐帧写入，
 不重复补帧，也不再次过滤夹爪变化帧。训练时间轴为 `frame_index / fps`，
 因此停顿以及阈值过滤造成的时间空档都会被压缩，播放速度可能快于真实操作。
 校验仍要求原始时间有限且严格递增，但不再对这种片段的保存帧间隔应用 `max_frame_gap_s`。
@@ -78,7 +91,16 @@ ROS 各话题和三台 USB 相机没有共享硬件触发。本采集器进行�
 
 `collection/filter_lerobot.py` 可以对已采集并导出的 LeRobot v3 数据集再次执行关节停顿过滤。
 它直接读取已有 Parquet 和视频，不需要连接机器人，也不要求保留原始 JPEG。
-修改 `recording.yaml` 只影响后续采集；离线处理通过 `--min-joint-delta-rad` 单独指定阈值。
+离线处理默认读取 `config/filter_lerobot.yaml`。修改该文件可设置默认阈值和单个关节的覆盖值。
+例如，以下配置将左臂第 1 关节设为 0.03 rad、右臂第 7 关节设为 0.005 rad，
+其他关节使用 0.02 rad。
+
+```yaml
+min_joint_delta_rad: 0.02
+min_joint_delta_rad_by_joint:
+  left_joint_1: 0.03
+  right_joint_7: 0.005
+```
 
 在安装了 LeRobot、PyArrow 和 PyAV 的训练环境执行（本机已有 `lerobot` Conda 环境；
 其他机器可使用已配置的 `towel-pi05` 环境）。先只统计，不读取视频、不写文件：
@@ -87,29 +109,31 @@ ROS 各话题和三台 USB 相机没有共享硬件触发。本采集器进行�
 conda activate lerobot
 cd /home/yanziyu/projects/HW_arm/towel_task
 make filter-data DATASET=/home/yanziyu/datasets/fold-flat-towel \
-  MIN_JOINT_DELTA_RAD=0.02 ARGS="--dry-run"
+  ARGS="--dry-run"
 ```
 
 确认保留比例后输出到新目录：
 
 ```bash
 make filter-data DATASET=/home/yanziyu/datasets/fold-flat-towel \
-  OUTPUT=/home/yanziyu/datasets/fold-flat-towel-filtered-002 \
-  MIN_JOINT_DELTA_RAD=0.02
+  OUTPUT=/home/yanziyu/datasets/fold-flat-towel-filtered-002
 ```
 
-也可直接运行脚本，或使用 `--episodes 0 1` 先处理部分轨迹：
+可用 `FILTER_CONFIG=/absolute/path/to/filter.yaml` 选择另一份 YAML。
+临时传入 `MIN_JOINT_DELTA_RAD` 或重复传入 `--joint-threshold NAME=RAD` 会覆盖 YAML 中对应的值。
+直接运行脚本时，用 `--config` 指定 YAML，用 `--episodes 0 1` 先处理部分轨迹。
 
 ```bash
 python collection/filter_lerobot.py \
   --dataset /home/yanziyu/datasets/fold-flat-towel \
   --output /home/yanziyu/datasets/fold-flat-towel-filtered-test \
-  --min-joint-delta-rad 0.02 --episodes 0 1
+  --config config/filter_lerobot.yaml --episodes 0 1
 ```
 
 筛选比较当前帧和上一条保留帧的 14 个实测关节角（`observation.state`，不是动作目标）；
-最大绝对变化小于阈值时跳过。左右夹爪的反馈或目标状态变化、任务变化，以及每段首尾帧始终保留。
-阈值必须是正的有限数，单位 rad；已在采集时删除的帧无法恢复。
+任一参与判断的关节达到各自阈值时保留该帧。左右夹爪的反馈或目标状态变化、任务变化，
+以及每段首尾帧始终保留。默认阈值必须为正的有限数，单个关节可设为 0 以排除该关节。
+至少要保留一个参与判断的关节。已在采集时删除的帧无法恢复。
 
 工具由 LeRobot 写入接口重新编码所有视频并生成帧索引、时间戳、episode 元数据和统计信息。
 原始数据不修改，输出目录必须不存在，且不能与源目录互相包含。输出中的 episode 从 0 连续编号；

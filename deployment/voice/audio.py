@@ -30,6 +30,7 @@ class AudioSettings:
     compute_type: str = "int8"
     cpu_threads: int = 4
     beam_size: int = 5
+    max_new_tokens: int = 32
     vad_filter: bool = True
     initial_prompt: str = ""
     max_text_chars: int = 32
@@ -47,6 +48,7 @@ class AudioSettings:
                                        ("sample_rate", 0, 192000),
                                        ("channels", 1, 2), ("chunk_ms", 10, 100),
                                        ("cpu_threads", 1, 64), ("beam_size", 1, 10),
+                                       ("max_new_tokens", 4, 256),
                                        ("max_text_chars", 4, 256)):
             value = getattr(settings, name)
             if isinstance(value, bool) or not isinstance(value, int):
@@ -189,7 +191,7 @@ def transcribe_audio(model, samples, settings):
             samples, **options, vad_filter=settings.vad_filter,
             vad_parameters=dict(threshold=0.5, min_speech_duration_ms=250,
                                 min_silence_duration_ms=200, speech_pad_ms=300),
-            max_new_tokens=64)
+            max_new_tokens=settings.max_new_tokens)
         segments = list(segments)  # CTranslate2 inference runs while iterating.
         return dict(text="".join(s.text for s in segments),
                     segments=[dict(avg_logprob=s.avg_logprob,

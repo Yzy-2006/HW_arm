@@ -41,7 +41,36 @@ test -d "$MODEL/step-19999/params"
 ```
 
 上述为旧模型布局；部署旧模型须同时指定旧模型目录、checkpoint 和 `inference.py` 入口。
-当前 `make pi05` 默认使用下述 full321 50k 模型。
+当前 `make pi05` 默认使用 Fold Towel 1123。
+
+## 部署 Fold Towel 1123
+
+当前模型目录布局如下。
+
+```text
+$HOME/models/
+├── inference_fold_towel_1123.py
+├── runtime/
+├── tokenizer/paligemma_tokenizer.model
+├── requirements-inference.txt
+└── fold-towel-1123-from-pi05-base-step-50000/
+    ├── params/
+    └── assets/encos_towel1123_train/norm_stats.json
+```
+
+如果只有 checkpoint 子目录，可从同一发布提交下载配套入口、运行时和 tokenizer。
+
+```bash
+conda activate pi05-openpi
+huggingface-cli download hw-arm-towel/pi05-encos-fold-towel-93 \
+  --revision 55b13f7fd56109b8da3406e726884aff8e01f2d3 \
+  --include 'inference_fold_towel_1123.py' 'runtime/**' 'tokenizer/**' 'requirements-inference.txt' \
+  --local-dir "$HOME/models"
+```
+
+用 `make pi05` 启动。看到 `PI05 worker listening on 127.0.0.1:8765` 后，另开终端运行 `make bridge` 做 dry-run。
+确认模型能持续输出合理动作后，退出 dry-run 释放相机，再用 `make motion` 进行真机部署。
+1123 版接收三路 RGB、16 维状态和任务文本，输出 50 步、每步 16 维的绝对关节和夹爪目标。
 
 ## 部署 full321 50k 模型
 
@@ -79,12 +108,10 @@ echo "Required entry, checkpoint manifest and normalization statistics found"
 停止旧 bridge 和 worker，等待 `Worker process reaped` 后，在仓库根目录启动：
 
 ```bash
-make pi05
+make pi05 PI05_MODEL="$HOME/models/pi05-full321-50k" \
+  PI05_CHECKPOINT=full321003-resume10k-to50k-step-50000 \
+  PI05_ARGS="--inference-entry inference_full321.py --num-steps 20"
 ```
-
-默认模型目录为 `$HOME/models/pi05-full321-50k`，checkpoint 为
-`full321003-resume10k-to50k-step-50000`，入口为 `inference_full321.py`，推理积分为 20 步。
-可以继续通过 `PI05_MODEL`、`PI05_CHECKPOINT` 和 `PI05_ARGS` 临时覆盖。
 
 `full321005-from-pi05-base-step-50000` 使用专用入口 `inference_full321005.py`，
 统计目录为 `assets/encos_full321005_train255`；不能使用旧的 `inference_full321.py`。
@@ -140,7 +167,8 @@ make pi05 PI05_MODEL="$HOME/models/pi05-encos-fold-towel-93" \
 执行 `make bridge` 做 dry-run。停止 worker 后可离线测速：
 
 ```bash
-make pi05-bench PI05_CHECKPOINT=mix100003-flat59-from-pi05-base-step-10000 \
+make pi05-bench PI05_MODEL="$HOME/models/pi05-encos-fold-towel-93" \
+  PI05_CHECKPOINT=mix100003-flat59-from-pi05-base-step-10000 \
   BENCH_ARGS="--inference-entry inference_mix159.py --num-steps 10 --output outputs/mix159-benchmark.json"
 ```
 
@@ -252,9 +280,8 @@ PI05 worker listening on 127.0.0.1:8765
 ```bash
 python3 scripts/run_policy_worker.py --env pi05-openpi --manage -- \
   --config config/pi05_deployment.yaml \
-  --model "$HOME/models/pi05-full321-50k" \
-  --checkpoint full321003-resume10k-to50k-step-50000 \
-  --inference-entry inference_full321.py --num-steps 20 \
+  --model "$HOME/models" \
+  --checkpoint fold-towel-1123-from-pi05-base-step-50000 \
   --host 127.0.0.1 \
   --port 8765
 ```
@@ -291,12 +318,12 @@ make pi05 PI05_ARGS='--camera-map {"cam_high":"head","cam_left":"left_wrist","ca
 | --- | --- | --- |
 | 每次推理输出的动作步数 `action_horizon` | **50 步** | YAML 的 `worker.action_horizon`；用于校验模型原生 chunk 长度，必须与模型 `inference.py` 一致，单改 YAML 不会改变模型结构 |
 | 每步动作维度 | 16 | 左臂 7 关节 + 左夹爪 + 右臂 7 关节 + 右夹爪 |
-| 每次推理的积分步数 `num_steps` | **20 步** | 当前 YAML 的 `worker.num_steps`；Flow Matching 采样计算步数，可用 `--num-steps` 临时覆盖；不读 YAML 的 worker 回退值为 10 |
+| 每次推理的积分步数 `num_steps` | **10 步** | YAML 的 `worker.num_steps`，可用 `--num-steps` 临时覆盖 |
 | bridge 观测和规划频率 `rate_hz` | 30 Hz | YAML 的 `bridge.rate_hz`；检查观测、处理推理结果 |
 | 插值后指令发布频率 | 50 Hz | `bridge.interpolation.publish_rate_hz`；minimum snap 关节插值 |
-| 动作序列时间频率 `action_rate_hz` | 30 Hz | YAML 的 `bridge.action_rate_hz`；用于 chunk 动作的时间索引，默认匹配数据集的 30 FPS |
-| 相邻预测动作的时间间隔 | 约 33.3 ms | `1 / action_rate_hz`；50 步对应约 1.67 秒的预测范围，不是每 33.3 ms 运行一次模型 |
-| 重规划间隔 `replan_interval_s` | 1.0 秒（约 1 Hz） | 有效 chunk 存在时，推理请求的最小发起间隔；上一次请求完成后才能发起下一次 |
+| 动作序列时间频率 `action_rate_hz` | 12 Hz | YAML 的 `bridge.action_rate_hz`，用于 chunk 动作的时间索引 |
+| 相邻预测动作的时间间隔 | 约 83.3 ms | `1 / action_rate_hz`，50 步的播放窗口约 4.17 秒 |
+| 重规划间隔 `replan_interval_s` | 0.5 秒（约 2 Hz） | 有效 chunk 存在时，推理请求的最小发起间隔。上一次请求完成后才能发起下一次 |
 | 动作最大有效年龄 `max_action_age_s` | 1.0 秒 | 仅 `full` 模式按观测时刻检查；当前 `speed_only` 不启用结果年龄拒绝 |
 | 每段 chunk 实际执行步数 | 不固定 | 当前没有独立的 `n_action_steps` 参数；取决于推理耗时、重规划间隔和观测有效性 |
 
@@ -309,10 +336,10 @@ VR 接管时默认保留 Thor worker，关闭本机部署 bridge，切换为单�
 录制中左 A 只丢弃当前录制，未录制时再次按左 A，从当前姿态恢复模型，不回零、不主动闭合夹爪。
 恢复时重新申请控制权，清空旧动作并使用新的观测；无需重启 worker/motion，H 不参与恢复。
 补采复用 bridge 相机，不另开 `make record`，见[VR 接管与补采](POLICY_INTERVENTION.md)。
-命令行参数优先于 YAML。例如，临时指定 10 步推理积分：
+命令行参数优先于 YAML。可临时指定 20 个推理积分步。
 
 ```bash
-make pi05 PI05_ARGS="--inference-entry inference_full321.py --num-steps 10"
+make pi05 PI05_ARGS="--num-steps 20"
 ```
 
 该命令仍然每次输出 50 步动作。新的有效 chunk 返回后可以替换旧 chunk，

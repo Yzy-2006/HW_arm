@@ -14,14 +14,14 @@ RATE ?= 3
 TARGET ?= both
 DATASET_ROOT ?= $(ROOT)/data/raw/fold_towel
 EXPORT_CONFIG ?= $(ROOT)/config/export_lerobot.yaml
-MIN_JOINT_DELTA_RAD ?= 0.02
+FILTER_CONFIG ?= $(ROOT)/config/filter_lerobot.yaml
 PI05_CONFIG ?= $(ROOT)/config/pi05_deployment.yaml
-PI05_MODEL ?= $(HOME)/models/pi05-full321-50k
+PI05_MODEL ?= $(HOME)/models
 PI05_ENV ?= pi05-openpi
-PI05_CHECKPOINT ?= full321003-resume10k-to50k-step-50000
+PI05_CHECKPOINT ?= fold-towel-1123-from-pi05-base-step-50000
 PI05_HOST ?= 127.0.0.1
 PI05_PORT ?= 8765
-PI05_ARGS ?= --inference-entry inference_full321.py --num-steps 20
+PI05_ARGS ?=
 THOR_HOST ?= 192.168.3.251
 THOR_USER ?= nico
 # Paths relative to the remote user's home, never the laptop's HOME.
@@ -91,7 +91,7 @@ help:
 	@echo "  make save-arm-zero SIDE=left|right|both [TARGET=joint|cartesian|both|preset]  Save zero poses (default: both); preset is legacy compatibility"
 	@echo "  make validate-data          Validate completed raw episodes"
 	@echo "  make export-data OUTPUT=/absolute/output [EXPORT_CONFIG=...]  Export with the training environment"
-	@echo "  make filter-data DATASET=/path/to/lerobot OUTPUT=/new/path MIN_JOINT_DELTA_RAD=0.02  Offline motion filtering (training environment; ARGS=--dry-run for counts only)"
+	@echo "  make filter-data DATASET=/path/to/lerobot OUTPUT=/new/path [FILTER_CONFIG=...]  Offline motion filtering (training environment; ARGS=--dry-run for counts only)"
 	@echo "  make edit-data [DATASET=/path/to/lerobot]  Open the local visual dataset editor (LeRobot environment)"
 	@echo "  make pi05                         Start the OpenPI PI05 worker"
 	@echo "  make pi05-thor                    SSH to $(THOR_USER)@$(THOR_HOST) and start the Thor PI05 worker"
@@ -301,8 +301,8 @@ edit-data:
 	@python3 "$(ROOT)/collection/edit_lerobot.py" $(if $(DATASET),--dataset "$(DATASET)") $(ARGS)
 
 filter-data:
-	@if [[ -z "$(DATASET)" ]]; then echo "Usage: make filter-data DATASET=/path/to/lerobot OUTPUT=/new/path MIN_JOINT_DELTA_RAD=0.02 [ARGS=--dry-run] (run in the LeRobot environment)"; exit 2; fi
-	@python3 "$(ROOT)/collection/filter_lerobot.py" --dataset "$(DATASET)" --min-joint-delta-rad "$(MIN_JOINT_DELTA_RAD)" $(if $(OUTPUT),--output "$(OUTPUT)") $(ARGS)
+	@if [[ -z "$(DATASET)" ]]; then echo "Usage: make filter-data DATASET=/path/to/lerobot OUTPUT=/new/path [FILTER_CONFIG=...] [ARGS=--dry-run] (run in the LeRobot environment)"; exit 2; fi
+	@python3 "$(ROOT)/collection/filter_lerobot.py" --dataset "$(DATASET)" --config "$(FILTER_CONFIG)" $(if $(MIN_JOINT_DELTA_RAD),--min-joint-delta-rad "$(MIN_JOINT_DELTA_RAD)") $(if $(OUTPUT),--output "$(OUTPUT)") $(ARGS)
 
 pi05:
 	set -e

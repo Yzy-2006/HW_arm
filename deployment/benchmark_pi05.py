@@ -123,14 +123,14 @@ def main():
         parser.error("warmup and iterations must be positive; min-seconds must be finite and nonnegative")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     model_path = Path(os.path.expandvars(args.model)).expanduser().resolve()
-    if not _is_openpi_checkpoint(model_path):
-        parser.error("Benchmark requires the published OpenPI PI05 model directory containing inference.py")
     settings_argv = ["--config", args.config, "--model", str(model_path), "--checkpoint", args.checkpoint]
     if args.num_steps is not None:
         settings_argv += ["--num-steps", str(args.num_steps)]
     if args.inference_entry is not None:
         settings_argv += ["--inference-entry", args.inference_entry]
     settings = worker_args(settings_argv)
+    if not _is_openpi_checkpoint(model_path, settings.inference_entry):
+        parser.error(f"Benchmark requires an OpenPI PI05 model directory with {settings.inference_entry}")
     config = yaml.safe_load(Path(args.config).expanduser().read_text())
     observation = read_observation(config, args.input)
     payload = make_payload(observation, int(config.get("bridge", {}).get("jpeg_quality", 80)))

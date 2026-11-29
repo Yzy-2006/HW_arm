@@ -4,7 +4,7 @@
 The worker intentionally has no ROS dependency. It receives JPEG observations over
 a small length-prefixed JSON protocol and returns post-processed action chunks. It
 supports both LeRobot ``config.json`` checkpoints and the published OpenPI/JAX
-``inference.py`` plus Orbax checkpoint layout.
+inference entries plus Orbax checkpoints.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from pi05_common import decode_bytes, recv_packet, send_packet
 LOG = logging.getLogger("pi05_worker")
 OPENPI_INFERENCE_ENTRIES = (
     "inference.py", "inference_flat_towel.py", "inference_mix159.py",
-    "inference_full321.py", "inference_full321005.py",
+    "inference_full321.py", "inference_full321005.py", "inference_fold_towel_1123.py",
 )
 
 
@@ -47,9 +47,12 @@ def _load_pi05_policy_class():
     return PI05Policy
 
 
-def _is_openpi_checkpoint(model_path: Path) -> bool:
-    """OpenPI publishes inference.py/Orbax files instead of config.json."""
-    return (model_path / "inference.py").is_file() and not (model_path / "config.json").is_file()
+def _is_openpi_checkpoint(model_path: Path, entry: str = "inference.py") -> bool:
+    if (model_path / "config.json").is_file():
+        return False
+    return (model_path / "inference.py").is_file() or (
+        entry in OPENPI_INFERENCE_ENTRIES and (model_path / entry).is_file()
+    )
 
 
 def _load_openpi_inference_module(model_path: Path, entry: str = "inference.py"):
@@ -88,7 +91,7 @@ class PolicyRunner:
         self.model_path = model_path
         self.camera_map = camera_map
         self.action_horizon = action_horizon
-        self.backend = "openpi" if _is_openpi_checkpoint(model_dir) else "lerobot"
+        self.backend = "openpi" if _is_openpi_checkpoint(model_dir, inference_entry) else "lerobot"
 
         if self.backend == "openpi":
             self._init_openpi(model_dir, device, allow_cpu, checkpoint, num_steps, inference_entry)

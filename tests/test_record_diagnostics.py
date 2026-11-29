@@ -208,7 +208,9 @@ def test_capture_survives_blocked_writer_but_rejects_repeated_camera(tmp_path, m
 
 
 @pytest.mark.parametrize('camera_timing_checks_enabled', [True, False])
-def test_stationary_joint_samples_are_skipped_until_motion_or_gripper_change(tmp_path, monkeypatch, camera_timing_checks_enabled):
+@pytest.mark.parametrize('joint_override', [False, True])
+def test_stationary_joint_samples_are_skipped_until_motion_or_gripper_change(
+        tmp_path, monkeypatch, camera_timing_checks_enabled, joint_override):
     ns = types.SimpleNamespace
     class FakeNode:
         def __init__(self, name): pass
@@ -241,6 +243,8 @@ def test_stationary_joint_samples_are_skipped_until_motion_or_gripper_change(tmp
                   max_camera_age_s=.5, max_camera_skew_s=.1, max_frame_gap_s=.1,
                   min_joint_delta_rad=.1, camera_timing_checks_enabled=camera_timing_checks_enabled,
                   episode_metadata={"source": "policy_intervention", "control_source": "vr"})
+    if joint_override:
+        config['min_joint_delta_rad_by_joint'] = {'left_joint_1': .3, 'right_joint_7': .05}
 
     class Camera:
         frame = 0
@@ -261,16 +265,19 @@ def test_stationary_joint_samples_are_skipped_until_motion_or_gripper_change(tmp
     assert node.episode.frames == 1
 
     clock[0] = 10.03
+    q = [.2] + [0] * 13 if joint_override else [0] * 14
+    node.cache.update('q', q, clock[0])
     node.sample()
     assert node.episode.frames == 1
     assert node.diagnostics.motion_skips == 1
 
-    node.cache.update('q', [0.2] + [0] * 13, clock[0])
+    q = [.2] + [0] * 12 + [.0625 if joint_override else 0]
+    node.cache.update('q', q, clock[0])
     clock[0] = 10.06
     node.sample()
     assert node.episode.frames == 2
 
-    node.cache.update('q', [0.2] + [0] * 13, clock[0])
+    node.cache.update('q', q, clock[0])
     node.cache.update('gripper_state', [1, 0, 0, 0], clock[0])
     clock[0] = 10.09
     node.sample()

@@ -164,8 +164,9 @@ make preview
 
 ## 部署 PI05
 
-完整 321 条数据续训到 50k 的新模型见 [部署 full321 50k 模型](PI05_DEPLOYMENT.md#部署-full321-50k-模型)，
-现在为默认模型，直接执行 `make pi05`，入口为 `inference_full321.py`，推理积分为 20 步。
+`make pi05` 默认加载 Fold Towel 1123 的 50k 权重，使用 `inference_fold_towel_1123.py` 和 10 个推理积分步。
+路径和运行时文件见 [部署 Fold Towel 1123](PI05_DEPLOYMENT.md#部署-fold-towel-1123)。
+旧模型的启动参数见 [部署 full321 50k 模型](PI05_DEPLOYMENT.md#部署-full321-50k-模型)。
 
 混合 159 条数据的 10k 模型见 [部署混合 159 条数据的 10k 模型](PI05_DEPLOYMENT.md#部署混合-159-条数据的-10k-模型)，
 使用 `PI05_ARGS="--inference-entry inference_mix159.py --num-steps 10"`。
@@ -174,11 +175,10 @@ make preview
 该模型需要 `inference_flat_towel.py`，使用 `PI05_ARGS="--inference-entry inference_flat_towel.py"`
 或 YAML 的 `worker.inference_entry` 选择。
 
-默认模型目录是 `$HOME/models/pi05-full321-50k`，必须包含 `inference_full321.py`、`inference.py` 和
-`full321003-resume10k-to50k-step-50000/params/` 及配套 assets。首次安装环境：
+首次安装环境时可使用模型根目录中的依赖清单。
 
 ```bash
-MODEL=$HOME/models/pi05-full321-50k
+MODEL="$HOME/models"
 conda create -n pi05-openpi python=3.11 -y
 conda run --no-capture-output -n pi05-openpi \
   python -m pip install -r "$MODEL/requirements-inference.txt"
@@ -199,7 +199,7 @@ make pi05
 PI05 worker listening on 127.0.0.1:8765
 ```
 
-通过 `make pi05` 读取当前 YAML 时，每次推理输出 **50 步动作**，推理积分步数为 **20 步**；两者含义不同。
+`make pi05` 读取当前 YAML，每次推理输出 **50 步动作**，使用 **10 个推理积分步**。
 参数写在 `config/pi05_deployment.yaml` 的 `worker.action_horizon` 和 `worker.num_steps`，
 `make pi05` 会自动读取。`action_horizon` 用于校验模型原生输出，当前模型需保持 50。
 完整参数表和执行时序见 [PI05 动作与时序](PI05_DEPLOYMENT.md#动作与时序)。

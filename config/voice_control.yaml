@@ -4,13 +4,15 @@ audio:
   sample_rate: 0
   channels: 1
   rms_threshold: 0.015
-  silence_sec: 0.6
+  silence_sec: 0.35
+  min_speech_sec: 0.15
   backend: faster_whisper
-  model_name: small
+  model_name: /home/yanziyu/projects/HW_arm/towel_task/models/voice/faster-whisper-small
   device: cpu
   compute_type: int8
   cpu_threads: 4
-  beam_size: 5
+  beam_size: 1
+  max_new_tokens: 32
   vad_filter: true
   language: zh
   initial_prompt: "简体中文。机器人口令：毛巾，停止。"

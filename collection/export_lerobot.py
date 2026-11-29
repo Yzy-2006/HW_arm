@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 import yaml
 
-from core import ACTION_NAMES, STATE_NAMES, REQUIRED, SCHEMA_VERSION, finite_vector, vectors, binary_states
+from core import ACTION_NAMES, STATE_NAMES, REQUIRED, SCHEMA_VERSION, finite_vector, vectors, binary_states, joint_delta_thresholds
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,10 +137,8 @@ def load_export_config(path=None):
 
 
 def motion_filter_enabled(config):
-    threshold = float(config.get("min_joint_delta_rad", 0.0))
-    if not math.isfinite(threshold) or threshold < 0:
-        raise ValueError("min_joint_delta_rad must be finite and nonnegative")
-    return threshold > 0
+    return any(joint_delta_thresholds(config.get("min_joint_delta_rad", 0.0),
+                                      config.get("min_joint_delta_rad_by_joint")))
 
 
 def load_episode(path):

@@ -98,7 +98,8 @@ bash scripts/pack_pi05_thor.sh /media/yanziyu/6745-2301
 如果 Thor 使用名为 `pi05-openpi` 的 Conda 环境，在仓库根目录运行：
 
 ```bash
-make pi05-bench PI05_CHECKPOINT=step-49999
+make pi05-bench PI05_MODEL="$HOME/models/pi05-encos-fold-towel-93" \
+  PI05_CHECKPOINT=step-49999 BENCH_ARGS="--inference-entry inference.py"
 ```
 
 模型不在默认位置时增加 `PI05_MODEL=/absolute/model/root`；环境名称不同时增加 `PI05_ENV=...`。
@@ -111,7 +112,7 @@ make pi05-bench PI05_CHECKPOINT=step-49999
 python deployment/benchmark_pi05.py \
   --config config/pi05_deployment.yaml \
   --model "$HOME/models/pi05-encos-fold-towel-93" \
-  --checkpoint step-49999 \
+  --checkpoint step-49999 --inference-entry inference.py \
   --warmup 5 --iterations 100 --mode both \
   --output outputs/thor-pi05-baseline.json
 ```
@@ -140,8 +141,8 @@ prompt                            optional scalar string
 
 ```bash
 for steps in 20 10 5; do
-  make pi05-bench PI05_CHECKPOINT=step-49999 \
-    BENCH_ARGS="--num-steps $steps --warmup 5 --iterations 100 --min-seconds 60 --mode both --output outputs/thor-pi05-steps-$steps.json" || break
+  make pi05-bench PI05_MODEL="$HOME/models/pi05-encos-fold-towel-93" PI05_CHECKPOINT=step-49999 \
+    BENCH_ARGS="--inference-entry inference.py --num-steps $steps --warmup 5 --iterations 100 --min-seconds 60 --mode both --output outputs/thor-pi05-steps-$steps.json" || break
 done
 ```
 

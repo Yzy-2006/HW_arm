@@ -10,19 +10,46 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
+import yaml
 
-from core import ACTION_NAMES, STATE_NAMES
+from core import ACTION_NAMES, JOINT_NAMES, STATE_NAMES, joint_delta_thresholds
 
 
-JOINT_INDICES = [*range(7), *range(8, 15)]
+JOINT_INDICES = [STATE_NAMES.index(name) for name in JOINT_NAMES]
 GRIPPER_INDICES = [7, 15]
 GENERATED_FEATURES = {"timestamp", "frame_index", "episode_index", "index", "task_index"}
+DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config/filter_lerobot.yaml"
 
 
-def select_frames(states, actions, threshold, tasks=None):
-    """Compare measured joints to the last kept frame; retain gripper events/endpoints."""
+def load_filter_config(path):
+    try:
+        config = yaml.safe_load(path.read_text())
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValueError(f"Cannot load filter config {path}: {exc}") from exc
+    if not isinstance(config, dict):
+        raise ValueError(f"Filter config {path} must contain a YAML mapping")
+    unknown = config.keys() - {"min_joint_delta_rad", "min_joint_delta_rad_by_joint"}
+    if unknown:
+        raise ValueError(f"Unknown filter config fields: {', '.join(sorted(map(str, unknown)))}")
+    overrides = config.get("min_joint_delta_rad_by_joint", {})
+    if not isinstance(overrides, dict):
+        raise ValueError("min_joint_delta_rad_by_joint must map joint names to thresholds")
+    return config.get("min_joint_delta_rad"), overrides
+
+
+def offline_thresholds(threshold, joint_overrides):
     if not math.isfinite(threshold) or threshold <= 0:
         raise ValueError("min_joint_delta_rad must be finite and positive")
+    thresholds = joint_delta_thresholds(threshold, joint_overrides)
+    if not any(thresholds):
+        raise ValueError("At least one joint threshold must be positive for offline filtering")
+    return thresholds
+
+
+def select_frames(states, actions, threshold, tasks=None, *, joint_overrides=None):
+    """Compare measured joints to the last kept frame; retain gripper events/endpoints."""
+    thresholds = np.asarray(offline_thresholds(threshold, joint_overrides))
+    enabled = thresholds > 0
     states = np.asarray(states, dtype=np.float64)
     actions = np.asarray(actions, dtype=np.float64)
     if states.ndim != 2 or states.shape[1] != 16 or not len(states) or actions.shape != states.shape:
@@ -35,10 +62,11 @@ def select_frames(states, actions, threshold, tasks=None):
     if tasks is not None and len(tasks) != len(states):
         raise ValueError("Task count does not match frame count")
     kept = [0]
-    joints = states[:, JOINT_INDICES]
+    joints = states[:, JOINT_INDICES][:, enabled]
+    thresholds = thresholds[enabled]
     for index in range(1, len(states)):
         previous = kept[-1]
-        moved = np.max(np.abs(joints[index] - joints[previous])) >= threshold
+        moved = np.any(np.abs(joints[index] - joints[previous]) >= thresholds)
         event = np.any(grippers[index] != grippers[previous])
         task_changed = tasks is not None and tasks[index] != tasks[previous]
         if moved or event or task_changed or index == len(states) - 1:
@@ -138,7 +166,8 @@ def selected_video_frames(path, timestamps, fps):
                 raise ValueError(f"Video ended before timestamp {target}: {path}")
 
 
-def plan_filter(root, threshold, episode_ids=None):
+def plan_filter(root, threshold, episode_ids=None, *, joint_overrides=None):
+    thresholds = offline_thresholds(threshold, joint_overrides)
     info, episodes, tasks = load_source(root)
     if episode_ids is not None:
         requested = set(episode_ids)
@@ -147,17 +176,20 @@ def plan_filter(root, threshold, episode_ids=None):
         episodes = [row for row in episodes if row["episode_index"] in requested]
     report = {
         "source_dataset": str(root), "min_joint_delta_rad": threshold, "fps": info["fps"],
-        "comparison": "maximum absolute measured-joint delta from the last retained frame",
+        "comparison": "any enabled measured joint reaches its own delta threshold from the last retained frame",
         "preserve": ["first and last frame", "observed and commanded gripper changes", "task changes"],
         "timeline": "retained frames on the original fixed FPS grid; removed time gaps are compressed",
         "episodes": [],
     }
+    if joint_overrides:
+        report["min_joint_delta_rad_by_joint"] = dict(zip(JOINT_NAMES, thresholds))
     for output_index, episode in enumerate(episodes):
         rows = read_episode(root, info, episode)
         task_ids = [row["task_index"] for row in rows]
         if set(task_ids) - tasks.keys():
             raise ValueError("Frame references an unknown task")
-        kept = select_frames([r["observation.state"] for r in rows], [r["action"] for r in rows], threshold, task_ids)
+        kept = select_frames([r["observation.state"] for r in rows], [r["action"] for r in rows],
+                             threshold, task_ids, joint_overrides=joint_overrides)
         for key, spec in info["features"].items():
             if spec["dtype"] == "video" and not video_path(root, info, episode, key).is_file():
                 raise ValueError(f"Missing source video: {key}, episode {episode['episode_index']}")
@@ -227,7 +259,9 @@ def write_filtered(root, output, info, episodes, tasks, report):
             schema["resampling"] = report["timeline"]
             schema[report_name] = {"provenance": f"meta/{report_name}.json"}
             if not manual:
-                schema[report_name]["min_joint_delta_rad"] = report["min_joint_delta_rad"]
+                for key in ("min_joint_delta_rad", "min_joint_delta_rad_by_joint"):
+                    if key in report:
+                        schema[report_name][key] = report[key]
             (output / "meta/towel_schema.json").write_text(json.dumps(schema, ensure_ascii=False, indent=2) + "\n")
         (output / f"meta/{report_name}.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     except BaseException as exc:
@@ -252,12 +286,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, type=Path, help="Existing local LeRobot v3 dataset")
     parser.add_argument("--output", type=Path, help="New dataset directory; must not exist")
-    parser.add_argument("--min-joint-delta-rad", required=True, type=float)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
+                        help="Filter thresholds YAML (default: config/filter_lerobot.yaml)")
+    parser.add_argument("--min-joint-delta-rad", type=float, help="Override the default threshold from the YAML")
+    parser.add_argument("--joint-threshold", action="append", default=[], metavar="NAME=RAD",
+                        help="Override one joint threshold (repeatable); 0 excludes the joint from motion checks")
     parser.add_argument("--episodes", nargs="+", type=int, help="Optional source episode indexes (renumbered in output)")
     parser.add_argument("--dry-run", action="store_true", help="Only report retained frame counts; no video decoding or writes")
     args = parser.parse_args()
-    if not math.isfinite(args.min_joint_delta_rad) or args.min_joint_delta_rad <= 0:
-        parser.error("--min-joint-delta-rad must be finite and positive")
+    cli_overrides = {}
+    for item in args.joint_threshold:
+        name, sep, value = item.partition("=")
+        if not sep or not name or not value:
+            parser.error("--joint-threshold must be NAME=RAD")
+        if name in cli_overrides:
+            parser.error(f"Duplicate --joint-threshold for {name}")
+        cli_overrides[name] = value
+    try:
+        threshold, joint_overrides = load_filter_config(args.config.expanduser())
+        if args.min_joint_delta_rad is not None:
+            threshold = args.min_joint_delta_rad
+        if type(threshold) not in (int, float):
+            raise ValueError("min_joint_delta_rad must be a number in the YAML or set via --min-joint-delta-rad")
+        joint_overrides.update(cli_overrides)
+        offline_thresholds(threshold, joint_overrides)
+    except ValueError as exc:
+        parser.error(str(exc))
     root = args.dataset.expanduser().resolve()
     output = args.output.expanduser().resolve() if args.output is not None else None
     if not args.dry_run and output is None:
@@ -267,7 +321,8 @@ def main():
             validate_output(root, output)
         except ValueError as exc:
             parser.error(str(exc))
-    info, episodes, tasks, report = plan_filter(root, args.min_joint_delta_rad, args.episodes)
+    info, episodes, tasks, report = plan_filter(root, threshold, args.episodes,
+                                               joint_overrides=joint_overrides)
     if not args.dry_run:
         write_filtered(root, output, info, episodes, tasks, report)
 

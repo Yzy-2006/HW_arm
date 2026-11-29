@@ -147,8 +147,14 @@ def test_export_frame_layout_through_dataset_api(tmp_path, monkeypatch, filtered
     assert ('capture gaps removed' in schema['resampling']) == filtered
 
 
-def test_filtered_episode_compacts_time_without_changing_raw_samples(tmp_path):
+@pytest.mark.parametrize('per_joint', [False, True])
+def test_filtered_episode_compacts_time_without_changing_raw_samples(tmp_path, per_joint):
     path = write_episode(tmp_path, filtered=True)
+    if per_joint:
+        metadata_path = path / 'episode.json'
+        meta = json.loads(metadata_path.read_text())
+        meta['config'].update(min_joint_delta_rad=0, min_joint_delta_rad_by_joint={'right_joint_4': .01})
+        metadata_path.write_text(json.dumps(meta))
     original = (path / 'frames.jsonl').read_bytes()
     _, rows = load_episode(path)
     sampled = list(resample(rows, 30, compact=True))

@@ -45,3 +45,5 @@ teleop/key.pem
 
 # Calibration tool backups are generated atomically; retain the active YAML.
 *.backup
+
+/models/voice/faster-whisper-small/model.bin

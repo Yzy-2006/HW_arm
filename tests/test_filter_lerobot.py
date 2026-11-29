@@ -20,6 +20,37 @@ def test_filter_compares_to_last_retained_frame_and_keeps_boundary():
     assert filtering.select_frames(np.zeros((1, 16)), np.zeros((1, 16)), 1) == [0]
 
 
+@pytest.mark.parametrize("override_yaml", [False, True])
+def test_per_joint_config_keeps_correct_frames_and_records_effective_values(tmp_path, monkeypatch, override_yaml):
+    root = tmp_path / "source"
+    _, _, rows = make_source(root)
+    # Right joint 1 follows the left gripper column in the exported state.
+    for index, row in enumerate(rows[:6]):
+        row["observation.state"] = [0.0] * 16
+        row["action"] = [0.0] * 16
+        row["observation.state"][0] = index
+        row["observation.state"][8] = index * 0.125
+    pq.write_table(pa.Table.from_pylist(rows), root / "data/chunk-000/file-000.parquet")
+    config = tmp_path / "thresholds.yaml"
+    config.write_text("min_joint_delta_rad: 0.5\n"
+                      "min_joint_delta_rad_by_joint:\n"
+                      "  left_joint_1: 0\n"
+                      "  right_joint_1: 0.25\n")
+    argv = ["filter_lerobot.py", "--dataset", str(root), "--output", str(tmp_path / "output"),
+            "--episodes", "0", "--config", str(config)]
+    if override_yaml:
+        argv += ["--min-joint-delta-rad", "0.75", "--joint-threshold", "right_joint_1=0.375"]
+    monkeypatch.setattr(sys, "argv", argv)
+    written = {}
+    monkeypatch.setattr(filtering, "write_filtered", lambda *args: written.update(args[-1]))
+    filtering.main()
+    assert written["episodes"][0]["source_frame_indices"] == ([0, 3, 5] if override_yaml else [0, 2, 4, 5])
+    thresholds = written["min_joint_delta_rad_by_joint"]
+    assert thresholds["left_joint_1"] == 0
+    assert thresholds["right_joint_1"] == (0.375 if override_yaml else 0.25)
+    assert thresholds["right_joint_7"] == (0.75 if override_yaml else 0.5)
+
+
 @pytest.mark.parametrize("key,column", [("state", 7), ("state", 15), ("action", 7), ("action", 15)])
 def test_gripper_changes_survive_stationary_joints(key, column):
     arrays = {"state": np.zeros((6, 16)), "action": np.zeros((6, 16))}
