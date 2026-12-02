@@ -1,5 +1,8 @@
 import sys
 import subprocess
+import threading
+import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import numpy as np
@@ -93,6 +96,43 @@ def test_opencv_preview_renders_three_cameras_and_closes_on_q():
     assert cv.waits == [1]
     preview.close()
     assert cv.destroyed
+
+
+def test_slow_opencv_window_allows_sampling_during_display_and_after_close(monkeypatch):
+    import record
+    from rclpy.context import Context
+    from rclpy.node import Node
+
+    context = Context()
+    context.init(args=[], domain_id=222)
+    node = Node("test_slow_preview", context=context)
+    ticks = []
+    during_display = []
+    node.create_timer(1 / 30, lambda: ticks.append(time.monotonic()))
+
+    class SlowWindow:
+        visible = True
+
+        def show(self, images):
+            before = len(ticks)
+            time.sleep(.25)
+            during_display.append(len(ticks) - before)
+            self.visible = False
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record, "OpenCVPreview", lambda names: SlowWindow())
+    cameras = SimpleNamespace(snapshot=lambda now: ({}, {}))
+    shutdown = threading.Timer(.7, context.try_shutdown)
+    shutdown.start()
+    try:
+        record.spin_with_preview(node, cameras, {"fps": 30, "cameras": ["head"]})
+        assert len(during_display) == 1 and during_display[0] >= 4
+        assert len(ticks) >= during_display[0] + 4
+    finally:
+        shutdown.join()
+        node.destroy_node()
 
 
 def test_rviz_image_displays_use_the_current_topic_property_to_subscribe_to_camera_topics():

@@ -1,5 +1,6 @@
 """Minimal ROS runtime retained after policy deployment is handed to VR."""
 
+import threading
 import time
 
 
@@ -17,15 +18,20 @@ def make_recording_session(recorder, cameras, *, resume_factory=None, check_work
             self.resume_policy_requested = False
             self.resume_started_at = None
             self.mode = "vr"
+            self.mode_publish_lock = threading.Lock()
             self.companion_nodes = [recorder]
             self.safety_state, self.safety_received_at = "waiting", None
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
             self.mode_pub = self.create_publisher(String, "/towel/policy_mode", qos)
-            self.create_subscription(String, "/towel/safety/state", self.receive_safety, qos)
+            # These callbacks access the recorder's episode and must serialize
+            # with sample/save/discard. Only the heartbeat uses the session's group.
+            control_group = recorder.control_group or recorder.default_callback_group
+            self.create_subscription(String, "/towel/safety/state", self.receive_safety, qos,
+                                     callback_group=control_group)
             self.create_timer(.2, self.publish_mode)
-            self.resume_timer = self.create_timer(.05, self.poll_resume)
+            self.resume_timer = self.create_timer(.05, self.poll_resume, callback_group=control_group)
             self.resume_timer.cancel()
-            self.create_service(Trigger, "/towel/intervene", self.intervene)
+            self.create_service(Trigger, "/towel/intervene", self.intervene, callback_group=control_group)
             self.recorder.start_guard = self.recording_guard
             self.publish_mode()
             self.get_logger().warning(
@@ -34,7 +40,8 @@ def make_recording_session(recorder, cameras, *, resume_factory=None, check_work
                  if resume_factory else "B starts/saves, A discards. Save/discard then Ctrl+C; restart deployment manually"))
 
         def publish_mode(self):
-            self.mode_pub.publish(String(data=self.mode))
+            with self.mode_publish_lock:
+                self.mode_pub.publish(String(data=self.mode))
 
         def intervene(self, request, response):
             if self.mode != "vr":
@@ -107,7 +114,7 @@ def make_recording_session(recorder, cameras, *, resume_factory=None, check_work
 
 
 def switch_to_recording_only(executor, bridge):
-    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.executors import MultiThreadedExecutor
     from ros_shutdown import drain_executor
 
     nodes = executor.get_nodes()
@@ -116,12 +123,12 @@ def switch_to_recording_only(executor, bridge):
         executor.remove_node(node)
     session = bridge.release_to_recording_only()
     bridge.destroy_node()
-    single = SingleThreadedExecutor()
-    single.add_node(session)
+    recording_executor = MultiThreadedExecutor(num_threads=2)
+    recording_executor.add_node(session)
     for node in nodes:
         if node is not bridge:
-            single.add_node(node)
-    return single, session
+            recording_executor.add_node(node)
+    return recording_executor, session
 
 
 def switch_to_policy(executor, session):
@@ -135,18 +142,16 @@ def switch_to_policy(executor, session):
     try:
         bridge = session.resume_factory(session.cameras, session.recorder)
     except Exception as exc:
-        from rclpy.executors import SingleThreadedExecutor
-
         session.resume_policy_requested = False
         session.resume_started_at = None
         session.mode = "vr"
         session.recorder.start_guard = session.recording_guard
         session.publish_mode()
         session.get_logger().error(f"Cannot rebuild deployment; VR retained: {exc}")
-        single = SingleThreadedExecutor()
+        recording_executor = MultiThreadedExecutor(num_threads=2)
         for node in nodes:
-            single.add_node(node)
-        return single, session
+            recording_executor.add_node(node)
+        return recording_executor, session
     bridge.resume_from_vr()
     session.destroy_node()
     multi = MultiThreadedExecutor(num_threads=3)

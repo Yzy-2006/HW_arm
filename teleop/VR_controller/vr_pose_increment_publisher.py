@@ -12,7 +12,6 @@ import argparse
 import os
 import time
 from pathlib import Path
-from multiprocessing import shared_memory
 
 import numpy as np
 from pose_mapping import (
@@ -337,7 +336,7 @@ class VRPoseIncrementPublisher(Node):
         self.gripper_ctl_pub = self.create_publisher(
             GripperCtl, "/gripper/ctl", 1)
         self.gripper_fdb_sub = self.create_subscription(
-            Float64MultiArray, "/gripper/fdb", self._gripper_fdb_callback, 10
+            Float64MultiArray, "/gripper/fdb", self._gripper_fdb_callback, 1
         )
         controller_path = Path(get_package_share_directory('ctl_msgs_hw')) / 'config/controllerConfig.yaml'
         self.dual_grippers = DualGrippers(load_dual_gripper_config(controller_path=controller_path))
@@ -809,28 +808,21 @@ def main():
     )
     args = parser.parse_args()
 
-    # 1. 用一块全零共享内存替代相机图像（位姿数据走 CONTROLLER_MOVE 事件，与图像无关）
-    img_shape = (480, 1280, 3)  # 双目（宽 = 2 * 640）
-    shm_size = int(np.prod(img_shape) * np.uint8().itemsize)
-    image_shm = shared_memory.SharedMemory(create=True, size=shm_size)
-
-    # 2. SSL 证书路径（与 vuer 的 HTTPS/WSS 服务配合，已由 openssl 生成于项目根目录）
     project_root = Path(__file__).resolve().parent.parent
     cert_file = project_root / "cert.pem"
     key_file = project_root / "key.pem"
 
-    # 3. 初始化遥操作封装（手柄模式，不接相机）
     tv_wrapper = TeleVuerWrapper(
-        binocular=True,
+        binocular=False,
         use_hand_tracking=False,
-        img_shape=img_shape,
-        img_shm_name=image_shm.name,
+        img_shape=(1, 1, 3),
+        img_shm_name=None,
+        stream_images=False,
         return_state_data=True,
         cert_file=str(cert_file),
         key_file=str(key_file),
     )
 
-    # 4. ROS2 节点
     rclpy.init()
     node = VRPoseIncrementPublisher(policy_intervention=args.policy_intervention)
 
@@ -867,8 +859,6 @@ def main():
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
-        image_shm.close()
-        image_shm.unlink()
         node.get_logger().warning("已清理资源，退出")
 
 

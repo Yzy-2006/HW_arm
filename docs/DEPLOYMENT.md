@@ -49,7 +49,7 @@ make motion-thor
 
 `motion-thor` 复用本地 `motion` 的控制权申请和真实动作流程。
 VR 继续在笔记本执行 `make vr-intervene`；默认 `stop_worker: false`，只需推理端口 8765 可达。
-接管后 Thor 模型保持加载，本机切为单线程补采。未录制时再次按丢弃键，从当前状态恢复部署，
+接管后 Thor 模型保持加载，本机切为 VR 补采。未录制时再次按丢弃键，从当前状态恢复部署，
 不必重启 worker 或 motion。`stop_worker: true` 的手动重启模式还需要管理端口 8766。
 
 远程主机可通过 `THOR_HOST`、`THOR_USER` 覆盖；`THOR_PROJECT` 和
@@ -75,7 +75,7 @@ make motion PI05_SLOW_FACTOR=0.1
 服务不可用、响应超时或拒绝切换时退出，不自动清除故障或重启控制节点。
 
 需要部署中接管时，保持 motion 运行，另开终端执行 `make vr-intervene`。
-左 A 丢弃键暂停部署并接管，左 B 开始/保存补采。补采会话专用单线程执行器，
+左 A 丢弃键暂停部署并接管，左 B 开始/保存补采。补采会话使用专用双线程执行器，
 录制中左 A 只丢弃，未录制时左 A 从当前状态恢复模型，不回零、不主动闭合夹爪。
 内置采集器共享部署相机，不另开 `make record`；完整操作见[VR 接管与补采](POLICY_INTERVENTION.md)。
 
@@ -336,7 +336,7 @@ bridge 会使用 URDF 关节限位、每周期步长限制和已标定的夹爪 
 `Ctrl+C`。停止 bridge 仅断开推理连接，worker 会继续保留模型，便于重连。
 
 VR 丢弃键接管时，默认保持 Thor worker 和管理进程存活，关闭本机部署 bridge 的订阅、定时器和线程池。
-原 motion 终端只保留单线程遥操补采会话，等待日志 `VR recording-only session ready` 后开始录制。
+原 motion 终端只保留遥操补采会话，等待日志 `VR recording-only session ready` 后开始录制。
 补采完成后保存，未录制时按左 A，从当前状态恢复部署，不回零。
 如设 `stop_worker: true`，才会通过管理端口（默认 `8766`）停止 worker 并回收进程，
 此模式需在补采结束后手动重启 worker/motion。

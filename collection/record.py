@@ -257,7 +257,7 @@ class Cameras:
             pipeline.stop()
 
 # 用于处理与ROS的交互，将各个topic的信息整合为一帧
-def make_node(config, cameras, *, show_opencv=False, start_guard=None, control_callback_group=None):
+def make_node(config, cameras, *, start_guard=None, control_callback_group=None):
     import rclpy
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
@@ -274,6 +274,7 @@ def make_node(config, cameras, *, show_opencv=False, start_guard=None, control_c
         def __init__(self):
             super().__init__("towel_recorder")
             self.start_guard = start_guard
+            self.control_group = control_callback_group
             control_options = {} if control_callback_group is None else {"callback_group": control_callback_group}
             self.cache, self.episode = StreamCache(), None
             self.retiring_episode = None
@@ -297,10 +298,8 @@ def make_node(config, cameras, *, show_opencv=False, start_guard=None, control_c
             self.diagnostics = None
             self.status = self.create_publisher(Bool, "/towel/recording", 10)
             self.publish_rviz = bool(config.get("publish_rviz", False))
-            self.opencv_preview = OpenCVPreview(config["cameras"]) if show_opencv else None
             self.image_publishers = {}
             self._last_visualization_error = ""
-            self._last_opencv_error = ""
             if self.publish_rviz:
                 self.image_publishers = {
                     name: self.create_publisher(
@@ -465,20 +464,6 @@ def make_node(config, cameras, *, show_opencv=False, start_guard=None, control_c
                     self._last_visualization_error = detail
                     self.get_logger().warning(f"RViz camera preview unavailable: {detail}")
 
-        def publish_opencv_preview(self):
-            if self.opencv_preview is None:
-                return
-            try:
-                images, _ = cameras.snapshot(time.monotonic())
-                if not self.opencv_preview.show(images):
-                    self.opencv_preview = None
-                self._last_opencv_error = ""
-            except Exception as exc:
-                detail = str(exc)
-                if detail != self._last_opencv_error:
-                    self._last_opencv_error = detail
-                    self.get_logger().warning(f"OpenCV camera preview unavailable: {detail}")
-
         def write_image(self, path, image):
             return cv2.imwrite(path, image, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
@@ -548,7 +533,6 @@ def make_node(config, cameras, *, show_opencv=False, start_guard=None, control_c
                 self.diagnostics.previous_ids = dict(self.camera_ids)
             if self.publish_rviz:
                 self.publish_preview()
-            self.publish_opencv_preview()
             if self.episode is None:
                 return
             try:
@@ -616,8 +600,6 @@ def make_node(config, cameras, *, show_opencv=False, start_guard=None, control_c
                 self.publish_status()
 
         def close(self):
-            if self.opencv_preview is not None:
-                self.opencv_preview.close()
             if self.episode:
                 self.episode.abort("Recorder stopped without explicit save")
                 self.retiring_episode = self.episode
@@ -627,6 +609,51 @@ def make_node(config, cameras, *, show_opencv=False, start_guard=None, control_c
             self.destroy_node()
 
     return Recorder()
+
+
+def spin_with_preview(node, cameras, config):
+    from concurrent.futures import ThreadPoolExecutor
+    from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+
+    executor = SingleThreadedExecutor(context=node.context)
+    executor.add_node(node)
+    preview = OpenCVPreview(config["cameras"])
+    stop = threading.Event()
+
+    def spin():
+        try:
+            while node.context.ok() and not stop.is_set():
+                executor.spin_once(timeout_sec=.1)
+        except ExternalShutdownException:
+            pass
+        finally:
+            stop.set()
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="recorder-ros") as pool:
+        spinning = pool.submit(spin)
+        try:
+            period = 1.0 / config["fps"]
+            last_error = ""
+            while preview.visible and not stop.is_set():
+                started = time.monotonic()
+                try:
+                    images, _ = cameras.snapshot(started)
+                    preview.show(images)
+                    last_error = ""
+                except Exception as exc:
+                    if str(exc) != last_error:
+                        last_error = str(exc)
+                        node.get_logger().warning(f"OpenCV camera preview unavailable: {exc}")
+                stop.wait(max(0., period - (time.monotonic() - started)))
+            # Closing the windows leaves the recorder available to VR.
+            stop.wait()
+        finally:
+            stop.set()
+            try:
+                spinning.result()
+            finally:
+                executor.shutdown()
+                preview.close()
 
 
 def main():
@@ -669,8 +696,11 @@ def main():
         import rclpy as rclpy_module
         rclpy = rclpy_module
         rclpy.init()
-        node = make_node(config, cameras, show_opencv=args.show_opencv)
-        rclpy.spin(node)
+        node = make_node(config, cameras)
+        if args.show_opencv:
+            spin_with_preview(node, cameras, config)
+        else:
+            rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:

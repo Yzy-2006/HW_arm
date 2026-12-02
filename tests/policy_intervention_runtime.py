@@ -208,7 +208,6 @@ def main():
                 old_bridge = bridge
                 press("left_aButton")
                 until(lambda: session is not None and vr._vr_enabled)
-                assert type(executor).__name__ == "SingleThreadedExecutor"
                 assert session.cameras is cameras and not cameras.closed
                 assert worker.status()["pid"] == original_pid and not worker.closed
                 assert all(not thread.is_alive() for thread in old_bridge.inference_pool._threads)
@@ -216,13 +215,29 @@ def main():
                 press("left_bButton")
                 until(lambda: session.recorder.start_time is not None)
                 spin(.2)
+                # Force both save and discard past the VR client's 600 ms timeout.
+                # Hold a trigger: losing the heartbeat would require a release to re-arm.
+                writer = session.recorder.episode
+                original_wait = writer._wait
+                heartbeat_samples = []
+                def slow_wait():
+                    for _ in range(9):
+                        time.sleep(.1)
+                        heartbeat_samples.append(vr.policy_mode_received_at)
+                    return original_wait()
+                writer._wait = slow_wait
+                buttons.left_trigger_state = True
                 if cycle == 0:
                     press("left_bButton")
                 else:
                     press("left_aButton")
                 until(lambda: not session.recorder.busy())
-                spin(.8)
-                assert session is not None and vr._vr_enabled
+                spin(1.)
+                assert len(set(heartbeat_samples)) >= 3, heartbeat_samples
+                if cycle == 0:
+                    assert vr._vr_enabled
+                buttons.left_trigger_state = False
+                until(lambda: session is not None and vr._vr_enabled)
                 assert len(hardware.commands) == count and len(old_bridge.client.resets) == inference_count
                 busy = session.recorder.busy
                 session.recorder.busy = lambda: True
@@ -243,14 +258,14 @@ def main():
                 press("left_aButton")
                 assert session is not None and session.recording_guard() == "Recording blocked while resuming policy"
                 until(lambda: session is None and bool(bridge.client.resets))
-                until(lambda: not vr._vr_enabled)
+                until(lambda: vr.policy_mode == "policy" and not vr._vr_enabled)
                 assert bridge.cameras is cameras and not cameras.closed
                 assert bridge.client.resets[0] is True
                 assert np.isclose(bridge.client.states[0][0], .15 + cycle * .05)
                 assert hardware.home_requests == 0 and hardware.resume_requests == [False] * (cycle + 1)
                 assert worker.status()["pid"] == original_pid and not manager_stopped.is_set()
             assert len(list((destination / "data").glob("*/episode.json"))) == 1
-            print("workflow_passed: Thor retained -> single-thread VR save/discard -> idle discard resumes fresh policy without home")
+            print("workflow_passed: Thor retained -> VR heartbeat during save/discard -> idle discard resumes fresh policy without home")
             return
         press("left_aButton")
         until(lambda: bridge.control_mode == "vr" and vr._vr_enabled)
@@ -258,7 +273,6 @@ def main():
         until(lambda: session is not None)
         until(manager_stopped.is_set)
         assert worker.closed
-        assert type(executor).__name__ == "SingleThreadedExecutor"
         assert bridge not in executor.get_nodes() and session.recorder in executor.get_nodes()
         assert all(not thread.is_alive() for thread in bridge.inference_pool._threads)
         assert bridge.lifecycle_pool._shutdown and not bridge.keyboard.enabled
@@ -308,7 +322,7 @@ def main():
         partial = list((destination / "data").glob("*.partial/episode.json"))
         assert len(partial) == 1 and json.loads(partial[0].read_text())["status"] == "aborted"
         assert not worker.status()["running"] and len(hardware.commands) == count
-        print("workflow_passed: policy -> worker shutdown -> bridge destroyed -> single-thread VR record/save/discard")
+        print("workflow_passed: policy -> worker shutdown -> bridge destroyed -> VR record/save/discard")
     finally:
         drain_executor(executor)
         if session is not None:

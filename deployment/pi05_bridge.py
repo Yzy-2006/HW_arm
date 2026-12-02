@@ -813,7 +813,7 @@ def create_bridge_node(args, cameras=None, recorder=None):
                 if response is None or not response.success:
                     raise RuntimeError(getattr(response, "message", "Empty VR handoff response"))
                 self._set_mode("vr")
-                self.get_logger().warning("VR owns control; switching to single-thread recording. " +
+                self.get_logger().warning("VR owns control; switching to recording-only session. " +
                     ("Finish recording, then restart deployment manually" if stop_worker else
                      "Discard while idle resumes policy from current feedback without homing"))
             except Exception as exc:
