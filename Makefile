@@ -92,7 +92,7 @@ help:
 	@echo "  make validate-data          Validate completed raw episodes"
 	@echo "  make export-data OUTPUT=/absolute/output [EXPORT_CONFIG=...]  Export with the training environment"
 	@echo "  make filter-data DATASET=/path/to/lerobot OUTPUT=/new/path [FILTER_CONFIG=...]  Offline motion filtering (training environment; ARGS=--dry-run for counts only)"
-	@echo "  make edit-data [DATASET=/path/to/lerobot]  Open the local visual dataset editor (LeRobot environment)"
+	@echo "  make edit-data [DATASET=/path/to/dataset]  Edit raw recordings or LeRobot datasets (LeRobot environment)"
 	@echo "  make pi05                         Start the OpenPI PI05 worker"
 	@echo "  make pi05-thor                    SSH to $(THOR_USER)@$(THOR_HOST) and start the Thor PI05 worker"
 	@echo "  make pi05-bench                   Benchmark PI05 inference without robot hardware"

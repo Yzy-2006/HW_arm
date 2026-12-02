@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local visual editor for exported towel LeRobot v3 datasets."""
+"""Local visual editor for raw recordings and exported towel LeRobot v3 datasets."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -13,46 +13,87 @@ import threading
 from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
-from edit_plan import dataset_fingerprint, merge_plans, normalize_ranges, require_complete, validate_plan
+from core import vectors
+from edit_plan import (dataset_fingerprint, episode_descriptors, merge_plans, normalize_filters,
+                       normalize_ranges, raw_fingerprint, rebase_raw_plan, require_complete, validate_plan)
+from edit_raw import open_image, raw_export_info, raw_frames, read_raw, scan_raw
 
-from filter_lerobot import load_source, read_episode, selected_video_frames, validate_output, video_path, write_filtered
+from filter_lerobot import (load_source, read_episode, select_frames, selected_video_frames,
+                            validate_output, video_path, write_filtered)
 
 
-def plan_trim(root, deletions):
-    info, episodes, tasks = load_source(root)
-    if not isinstance(deletions, dict) or set(deletions) - {str(e['episode_index']) for e in episodes}:
-        raise ValueError("Deletion plan references unknown episodes")
+def retained_ranges(rows, deletions, filters, *, raw=False):
+    length = len(rows)
+    deletions = normalize_ranges(deletions, length)
+    filters = normalize_filters(filters, length)
+    start = 0
+    for first, last in deletions + [[length, length]]:
+        if start < first:
+            kept = []
+            cursor = start
+            for left, right, threshold in filters:
+                lo, hi = max(start, left), min(first, right + 1)
+                if lo >= hi:
+                    continue
+                kept.extend(range(cursor, lo))
+                section = rows[lo:hi]
+                if raw:
+                    states, actions = zip(*(vectors(row) for row in section))
+                    tasks = None
+                else:
+                    states = [r["observation.state"] for r in section]
+                    actions = [r["action"] for r in section]
+                    tasks = [r["task_index"] for r in section]
+                kept.extend(lo + i for i in select_frames(states, actions, threshold, tasks))
+                cursor = hi
+            kept.extend(range(cursor, first))
+            yield kept
+        start = last + 1
+
+
+def plan_trim(root, deletions, filters=None, *, raw_episodes=None):
+    raw = raw_episodes is not None
+    info, episodes, tasks = (None, raw_episodes, {}) if raw else load_source(root)
+    ids = {str(e["episode_index"]) for e in episodes}
+    filters = {} if filters is None else filters
+    if any(not isinstance(rules, dict) or set(rules) - ids for rules in (deletions, filters)):
+        raise ValueError("Edit plan references unknown episodes")
     report = {
-        "operation": "manual_trim", "source_dataset": str(root), "fps": info["fps"],
+        "operation": "manual_trim", "source_dataset": str(root),
         "timeline": "each contiguous retained range becomes an episode on the original fixed FPS grid",
-        "deletions": {}, "episodes": [], "source_frames": info["total_frames"],
+        "deletions": {}, "filters": {}, "episodes": [], "source_frames": sum(e["length"] for e in episodes),
     }
     sources = []
     for episode in episodes:
         key = str(episode["episode_index"])
         ranges = normalize_ranges(deletions.get(key, []), episode["length"])
         report["deletions"][key] = ranges
-        rows = read_episode(root, info, episode)
-        if any(row["task_index"] not in tasks for row in rows):
-            raise ValueError("Frame references an unknown task")
-        for camera, spec in info["features"].items():
-            if spec["dtype"] == "video" and not video_path(root, info, episode, camera).is_file():
-                raise ValueError(f"Missing video: episode {key}, {camera}")
-        start = 0
-        for first, last in ranges + [[len(rows), len(rows)]]:
-            if start < first:
-                kept = list(range(start, first))
-                sources.append(episode)
-                report["episodes"].append({
-                    "source_episode_index": episode["episode_index"],
-                    "output_episode_index": len(sources) - 1, "source_frames": len(rows),
-                    "retained_frames": len(kept), "source_frame_indices": kept,
-                    "source_timestamps_s": [rows[i]["timestamp"] for i in kept],
-                })
-            start = last + 1
+        rules = filters.get(key, [])
+        report["filters"][key] = rules
+        rows = read_raw(root, episode) if raw else read_episode(root, info, episode)
+        if not raw:
+            if any(row["task_index"] not in tasks for row in rows):
+                raise ValueError("Frame references an unknown task")
+            for camera, spec in info["features"].items():
+                if spec["dtype"] == "video" and not video_path(root, info, episode, camera).is_file():
+                    raise ValueError(f"Missing video: episode {key}, {camera}")
+        for kept in retained_ranges(rows, ranges, rules, raw=raw):
+            sources.append(episode)
+            entry = {
+                "source_episode_index": episode["episode_index"],
+                "output_episode_index": len(sources) - 1, "source_frames": len(rows),
+                "retained_frames": len(kept), "source_frame_indices": kept,
+                "source_timestamps_s": [rows[i]["timestamp_s" if raw else "timestamp"] for i in kept],
+            }
+            if raw:
+                entry["source_episode_id"] = episode["source_id"]
+            report["episodes"].append(entry)
     report["retained_frames"] = sum(e["retained_frames"] for e in report["episodes"])
     if not sources:
         raise ValueError("The plan deletes every frame in the dataset")
+    if raw:
+        info = raw_export_info(sources)
+    report["fps"] = info["fps"]
     return info, sources, tasks, report
 
 
@@ -65,6 +106,7 @@ class Editor:
         self.readers = {}
         self.identity = {"state": "idle"}
         self.generation = 0
+        self.raw = False
         if root:
             self.load(root)
 
@@ -73,12 +115,26 @@ class Editor:
             if self.job["state"] == "running":
                 raise ValueError("Wait for the current export to finish")
             root = Path(path).expanduser().resolve()
+            if self.raw and root == self.root:
+                return self.describe()
+            if not (root / "meta/info.json").is_file():
+                if not root.is_dir() or any((root / name).exists() for name in ("meta", "videos", "data")):
+                    raise ValueError(f"Not a recording directory or LeRobot dataset: {root}")
+                episodes = []
+                scan_raw(root, episodes)
+                self.close_readers()
+                self.root, self.episodes, self.raw = root, episodes, True
+                self.generation += 1
+                self.preview.cache_clear()
+                self.raw_rows.cache_clear()
+                return self.raw_description()
             info, episodes, tasks = load_source(root)
             cameras = [key for key, spec in info["features"].items() if spec["dtype"] == "video"]
             if not cameras:
                 raise ValueError("This dataset has no video cameras")
             self.close_readers()
             self.root, self.info, self.episodes, self.tasks = root, info, episodes, tasks
+            self.raw = False
             self.cameras = cameras
             self.generation += 1
             generation = self.generation
@@ -97,6 +153,7 @@ class Editor:
                         self.identity = result
             self.pool.submit(identify)
             self.preview.cache_clear()
+            self.raw_rows.cache_clear()
             return self.describe()
 
     def close_readers(self):
@@ -107,10 +164,21 @@ class Editor:
     def describe(self):
         if self.root is None:
             return None
+        if self.raw:
+            scan_raw(self.root, self.episodes)
+            return self.raw_description()
         return {"path": str(self.root), "fps": self.info["fps"], "cameras": self.cameras,
                 "identity": self.identity.copy(),
                 "total_frames": self.info["total_frames"],
-                "episodes": [{"index": e["episode_index"], "length": e["length"]} for e in self.episodes]}
+                "episodes": episode_descriptors(self.episodes)}
+
+    def raw_description(self):
+        entries = episode_descriptors(self.episodes)
+        return {"path": str(self.root), "raw": True, "episodes": entries,
+                "cameras": [], "fps": None, "total_frames": sum(e["length"] for e in entries),
+                "capture": [{"fps": e["config"]["fps"], "cameras": list(e["config"]["cameras"])}
+                            for e in self.episodes],
+                "identity": {"state": "done", "fingerprint": raw_fingerprint(entries)}}
 
     def fingerprint(self):
         if self.identity["state"] != "done":
@@ -119,15 +187,38 @@ class Editor:
 
     def import_plan(self, body):
         with self.lock:
-            fingerprint = self.fingerprint()
+            incoming = body["incoming"]
+            if self.raw:
+                incoming = rebase_raw_plan(incoming, self.episodes)
+                fingerprint = incoming["fingerprint"]
+            else:
+                fingerprint = self.fingerprint()
             if body.get("mode") == "replace":
-                return {"plan": validate_plan(body["incoming"], fingerprint, self.episodes), "conflicts": []}
-            return merge_plans(body["current"], body["incoming"], fingerprint, self.episodes,
-                               body.get("choices"))
+                return {"plan": validate_plan(incoming, fingerprint, self.episodes), "conflicts": []}
+            current = rebase_raw_plan(body["current"], self.episodes) if self.raw else body["current"]
+            return merge_plans(current, incoming, fingerprint, self.episodes, body.get("choices"))
+
+    @lru_cache(maxsize=4)
+    def raw_rows(self, index):
+        return read_raw(self.root, self.episodes[index])
+
+    def selection(self, body):
+        with self.lock:
+            index = body["episode"]
+            if body.get("dataset") != str(self.root) or type(index) is not int or not 0 <= index < len(self.episodes):
+                raise ValueError("Invalid dataset or episode")
+            episode = self.episodes[index]
+            rows = self.raw_rows(index) if self.raw else read_episode(self.root, self.info, episode)
+            return list(retained_ranges(rows, body["deletions"], body["filters"], raw=self.raw))
 
     @lru_cache(maxsize=48)
     def preview(self, episode_index, frame_index, camera):
         episode = self.episodes[episode_index]
+        if self.raw:
+            if not 0 <= frame_index < episode["length"] or camera not in episode["config"]["cameras"]:
+                raise ValueError("Invalid camera or frame")
+            image = open_image(self.root, episode, self.raw_rows(episode_index)[frame_index], camera)
+            return preview_jpeg(image)
         if camera not in self.cameras or not 0 <= frame_index < episode["length"]:
             raise ValueError("Invalid camera or frame")
         previous_episode, previous_frame, reader = self.readers.get(camera, (None, None, None))
@@ -139,10 +230,7 @@ class Editor:
             reader = selected_video_frames(video_path(self.root, self.info, episode, camera), timestamps, self.info["fps"])
         self.readers[camera] = (episode_index, frame_index, reader)
         image = Image.fromarray(next(reader))
-        image.thumbnail((800, 600))
-        output = BytesIO()
-        image.save(output, "JPEG", quality=85)
-        return output.getvalue()
+        return preview_jpeg(image)
 
     def export(self, body):
         with self.lock:
@@ -154,18 +242,31 @@ class Editor:
                 raise ValueError("Choose a new output directory")
             output = Path(body["output"]).expanduser().resolve()
             validate_output(self.root, output)
-            review_plan = require_complete(body.get("plan"), self.fingerprint(), self.episodes)
-            # Validate in the worker so large datasets do not block preview/status requests.
+            if self.raw:
+                review_plan = rebase_raw_plan(body.get("plan"), self.episodes)
+                raw_episodes = [e for e in self.episodes if
+                                review_plan["records"].get(str(e["episode_index"]), {}).get("reviewed")]
+                if not raw_episodes:
+                    raise ValueError("请先完成至少一条 Episode 的审核")
+            else:
+                review_plan = require_complete(body.get("plan"), self.fingerprint(), self.episodes)
+                raw_episodes = None
             root = self.root
-            deletions = {key: record["deletions"] for key, record in review_plan["records"].items()}
+            records = {key: record for key, record in review_plan["records"].items() if record["reviewed"]}
+            deletions = {key: record["deletions"] for key, record in records.items()}
+            filters = {key: record.get("filters", []) for key, record in records.items()}
             self.job = {"state": "running", "output": str(output)}
             def run():
                 try:
-                    if dataset_fingerprint(root) != review_plan["fingerprint"]:
+                    if raw_episodes is None and dataset_fingerprint(root) != review_plan["fingerprint"]:
                         raise ValueError("源数据已发生变化，请重新打开数据集并核对方案")
-                    info, episodes, tasks, report = plan_trim(root, deletions)
+                    info, episodes, tasks, report = plan_trim(root, deletions, filters, raw_episodes=raw_episodes)
                     report["review_plan"] = review_plan
-                    write_filtered(root, output, info, episodes, tasks, report)
+                    if raw_episodes is None:
+                        write_filtered(root, output, info, episodes, tasks, report)
+                    else:
+                        write_filtered(root, output, info, episodes, tasks, report, frame_factory=
+                                       lambda episode, kept: raw_frames(root, episode, kept, info["features"]))
                     job = {"state": "done", "output": str(output),
                            "frames": report["retained_frames"], "episodes": len(episodes)}
                 except Exception as exc:
@@ -174,6 +275,13 @@ class Editor:
                     self.job = job
             self.pool.submit(run)
             return self.job.copy()
+
+
+def preview_jpeg(image):
+    image.thumbnail((800, 600))
+    output = BytesIO()
+    image.save(output, "JPEG", quality=85)
+    return output.getvalue()
 
 
 def make_handler(editor, token):
@@ -238,6 +346,8 @@ def make_handler(editor, token):
                     return self.send(editor.export(body))
                 if self.path == "/api/plan":
                     return self.send(editor.import_plan(body))
+                if self.path == "/api/selection":
+                    return self.send(editor.selection(body))
                 self.send({"error": "Not found"}, status=404)
             except Exception as exc:
                 self.send({"error": str(exc)}, status=400)

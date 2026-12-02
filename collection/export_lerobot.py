@@ -141,7 +141,7 @@ def motion_filter_enabled(config):
                                       config.get("min_joint_delta_rad_by_joint")))
 
 
-def load_episode(path):
+def load_episode(path, *, validate_images=True):
     meta = json.loads((path / "episode.json").read_text())
     if meta["status"] != "complete" or meta["schema_version"] != SCHEMA_VERSION:
         raise ValueError(f"Unsupported or incomplete episode: {path}")
@@ -164,6 +164,8 @@ def load_episode(path):
         previous = stamp
         if set(row["images"]) != set(config["cameras"]):
             raise ValueError("Camera keys changed")
+        if not validate_images:
+            continue
         for image_path in row["images"].values():
             img = cv2.imread(str(path / image_path))
             if img is None or img.shape != (config["height"], config["width"], 3):

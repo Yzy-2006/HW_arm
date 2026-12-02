@@ -209,7 +209,28 @@ def plan_filter(root, threshold, episode_ids=None, *, joint_overrides=None):
     return info, episodes, tasks, report
 
 
-def write_filtered(root, output, info, episodes, tasks, report):
+def _video_frames(root, info, episode, kept, features, video_keys, tasks):
+    rows = read_episode(root, info, episode)
+    numeric_keys = features.keys() - set(video_keys)
+    with ExitStack() as stack:
+        readers = {}
+        for key in video_keys:
+            offset = episode[f"videos/{key}/from_timestamp"]
+            timestamps = [offset + rows[index]["timestamp"] for index in kept]
+            readers[key] = stack.enter_context(closing(selected_video_frames(
+                video_path(root, info, episode, key), timestamps, info["fps"]
+            )))
+        for index in kept:
+            row = rows[index]
+            frame = {key: np.asarray(row[key], dtype=features[key]["dtype"]).reshape(features[key]["shape"])
+                     for key in numeric_keys}
+            frame["task"] = tasks[row["task_index"]]
+            for key, reader in readers.items():
+                frame[key] = next(reader)
+            yield frame
+
+
+def write_filtered(root, output, info, episodes, tasks, report, *, frame_factory=None):
     validate_output(root, output)
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
@@ -218,7 +239,6 @@ def write_filtered(root, output, info, episodes, tasks, report):
         for name, spec in info["features"].items() if name not in GENERATED_FEATURES
     }
     video_keys = [key for key, spec in features.items() if spec["dtype"] == "video"]
-    numeric_keys = [key for key in features if key not in video_keys]
     dataset = None
     # A failed conversion must never look like a complete training dataset.
     try:
@@ -229,23 +249,11 @@ def write_filtered(root, output, info, episodes, tasks, report):
         )
         (output / "FILTER_INCOMPLETE").write_text("Offline filtering is incomplete. Retry with a new output path.\n")
         for episode, entry in zip(episodes, report["episodes"]):
-            rows = read_episode(root, info, episode)
             kept = entry["source_frame_indices"]
-            with ExitStack() as stack:
-                readers = {}
-                for key in video_keys:
-                    offset = episode[f"videos/{key}/from_timestamp"]
-                    timestamps = [offset + rows[index]["timestamp"] for index in kept]
-                    readers[key] = stack.enter_context(closing(selected_video_frames(
-                        video_path(root, info, episode, key), timestamps, info["fps"]
-                    )))
-                for index in kept:
-                    row = rows[index]
-                    frame = {key: np.asarray(row[key], dtype=features[key]["dtype"]).reshape(features[key]["shape"])
-                             for key in numeric_keys}
-                    frame["task"] = tasks[row["task_index"]]
-                    for key in video_keys:
-                        frame[key] = next(readers[key])
+            frames = (frame_factory(episode, kept) if frame_factory else
+                      _video_frames(root, info, episode, kept, features, video_keys, tasks))
+            with closing(frames):
+                for frame in frames:
                     dataset.add_frame(frame)
             dataset.save_episode()
             print(f"Saved episode={entry['output_episode_index']} "

@@ -491,16 +491,28 @@ dialog::backdrop {
 .hidden {
   display: none
 }
+
+.workspace[hidden] {
+  display: none
+}
+
+.filter-controls {
+  margin-bottom: 14px
+}
+
+.marks .filter-span {
+  background: #367eae
+}
 </style>
 <header><h1>数据集剪辑</h1><div class="row"><button id="save" title="保存剪辑方案">保存方案</button><button id="restore">载入方案</button><button id="merge">合并方案</button><input id="filename" type="file" accept="application/json,.json"><input id="mergeFiles" class="hidden" type="file" multiple accept="application/json,.json"></div></header>
 <main>
-<form class="source" id="load"><input id="source" class="path" aria-label="数据集目录" placeholder="LeRobot 数据集目录" required><button class="primary">打开数据集</button></form>
+<form class="source" id="load"><input id="source" class="path" aria-label="数据集目录" placeholder="原始录制目录或 LeRobot 数据集目录" required><button class="primary">打开数据集</button></form>
 <div id="identity" class="muted" role="status"></div>
 <section class="collaboration">
 <div class="row"><label>负责人 <input id="reviewer" maxlength="200" placeholder="姓名 / 工号"></label><label>分工起始 <input id="scopeStart" type="number" min="0" value="0"></label><label>结束 <input id="scopeEnd" type="number" min="0" value="0"></label><button id="assign">添加分工范围</button><label><input id="onlyAssigned" type="checkbox">只看分工范围</label></div>
 <div id="coverage" class="muted"></div>
 </section>
-<div class="workspace">
+<div id="workspace" class="workspace" hidden>
 <section>
 <div class="row viewbar"><label>Episode <select id="episode" aria-label="Episode"></select></label><span id="busy" role="status"></span><span class="muted" id="datasetMeta"></span></div>
 <div id="cameras" class="cameras"></div>
@@ -513,12 +525,16 @@ dialog::backdrop {
 <button class="icon" id="next" title="下一帧" aria-label="下一帧">&#10095;</button>
 <button class="icon" id="nextEpisode" title="下一条 Episode" aria-label="下一条 Episode" disabled>&#9197;&#65038;</button>
 </div>
-<span class="position" id="position">—</span><span class="grow"></span><select id="speed" aria-label="播放速度"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select><label><input id="skip" type="checkbox">跳过删除区间</label>
+<span class="position" id="position">—</span><span class="grow"></span><select id="speed" aria-label="播放速度"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select><label><input id="skip" type="checkbox">只播放保留帧</label>
 </div>
 <div class="timeline"><div class="marks" id="marks"></div><input id="seek" type="range" min="0" max="0" value="0" step="1" aria-label="时间轴"></div>
 <div class="row"><label>帧 <input id="frame" type="number" min="0" value="0" aria-label="当前帧"></label><span id="time" class="muted"></span></div>
 </div>
 <div class="selection-inputs"><label>起始帧（含）<input id="start" type="number" min="0" value="0"></label><button id="markStart">标记起点</button><label>结束帧（含）<input id="end" type="number" min="0" value="0"></label><button id="markEnd">标记终点</button><button class="danger" id="add">添加删除区间</button></div>
+<div class="row filter-controls">
+<label>停顿筛选阈值（rad）<input id="threshold" type="number" min="0" step="any" value="0.01"></label>
+<button id="addFilter">添加筛选区间</button>
+</div>
 <div class="row"><button class="danger" id="deleteEpisode">删除整条 Episode</button><button class="icon" id="undo" title="撤销上次区间修改" aria-label="撤销">&#8630;</button><button id="clear">清空本条标记</button></div>
 <div class="row review-actions">
 <button id="reviewed" class="primary">标记本条已完成</button>
@@ -527,9 +543,11 @@ dialog::backdrop {
 <span id="reviewStatus"></span>
 </div>
 </section>
-<aside class="sidebar"><header><h2>删除区间</h2><span class="muted" id="rangeCount"></span></header><ul class="intervals" id="intervals"></ul><div class="summary"><div>删除帧<strong id="removed">0</strong></div><div>保留帧<strong id="retained">0</strong></div><div>输出段<strong id="segments">0</strong></div></div></aside>
+<aside class="sidebar"><header><h2>删除区间</h2><span class="muted" id="rangeCount"></span></header><ul class="intervals" id="intervals"></ul><div class="summary"><div>手动删除<strong id="removed">0</strong></div><div>预计保留<strong id="retained">0</strong></div><div>输出段<strong id="segments">0</strong></div></div>
+<div class="review-actions"><h2>停顿筛选区间</h2><ul class="intervals" id="filterList"></ul></div>
+</aside>
 </div>
-<footer><div class="row"><h2 class="grow">导出数据集</h2><span class="muted" id="total"></span></div><div class="export"><input class="path" id="output" aria-label="新数据集目录" placeholder="新数据集目录"><button class="primary" id="export">导出新数据集</button></div></footer>
+<footer><div class="row"><h2 class="grow">导出数据集</h2><span class="muted" id="total"></span></div><div class="export"><input class="path" id="output" aria-label="新数据集目录" placeholder="新数据集目录"><button class="primary" id="export" disabled>导出新数据集</button></div></footer>
 <p id="message" class="message" role="status" aria-live="polite"></p>
 <dialog id="conflictDialog"><h2 id="conflictTitle">分工冲突</h2><div id="conflicts"></div><div class="row"><button class="primary" id="applyConflicts">应用选择</button><button id="cancelConflicts">取消本次导入</button></div></dialog>
 </main>
@@ -538,6 +556,8 @@ const $ = id => document.getElementById(id),
   token = '__TOKEN__';
 let data = null,
   edits = {},
+  filters = {},
+  selectionRequest = null,
   assigned = [],
   reviewed = {},
   owners = {},
@@ -620,6 +640,7 @@ function stash() {
       signature: data.episodes,
       fingerprint: draftFingerprint || data.identity?.fingerprint,
       edits,
+      filters,
       assigned,
       reviewed,
       owners,
@@ -628,11 +649,12 @@ function stash() {
   } catch {}
 }
 
-function change(list) {
+function change(list, filterList = filters[ep] || []) {
   const checked = normalize(list, length());
   stop();
   history.push(snapshot());
   edits[ep] = checked;
+  filters[ep] = filterList;
   claim(ep);
   reviewed[ep] = false;
   stash();
@@ -642,6 +664,7 @@ function change(list) {
 function snapshot() {
   return JSON.stringify({
     edits,
+    filters,
     assigned,
     reviewed,
     owners
@@ -663,6 +686,7 @@ function plan() {
     assigned: [...assigned].sort((a, b) => a - b),
     records: Object.fromEntries(assigned.map(i => [i, {
       deletions: edits[i] || [],
+      filters: filters[i] || [],
       reviewed: !!reviewed[i],
       reviewer: owners[i] || ''
     }]))
@@ -671,11 +695,13 @@ function plan() {
 
 function applyPlan(value) {
   edits = {};
+  filters = {};
   reviewed = {};
   owners = {};
   assigned = [...value.assigned];
   for (const [key, record] of Object.entries(value.records)) {
     edits[key] = record.deletions;
+    filters[key] = record.filters || [];
     reviewed[key] = record.reviewed;
     owners[key] = record.reviewer;
   }
@@ -685,7 +711,8 @@ function applyPlan(value) {
 
 function identityStatus() {
   const identity = data?.identity;
-  $('identity').textContent = !identity ? '' : identity.state === 'done' ?
+  $('identity').textContent = data?.raw ? (data.episodes.length ? '原始录制 · 自动更新' : '等待首条录制保存…') :
+    !identity ? '' : identity.state === 'done' ?
     '数据集身份：' + identity.fingerprint :
     identity.state === 'error' ? '内容校验失败：' + identity.message :
     `正在校验数据集内容：${identity.percent||0}%`;
@@ -701,6 +728,7 @@ async function waitIdentity(path) {
   if (latest.identity.state === 'done') {
     if (draftFingerprint && draftFingerprint !== latest.identity.fingerprint) {
       edits = {};
+      filters = {};
       assigned = [];
       reviewed = {};
       owners = {};
@@ -743,7 +771,7 @@ function adjacentEpisode(direction) {
 }
 
 function refresh() {
-  if (!data) return;
+  if (!data?.episodes.length) return;
   const list = ranges(),
     s = stats(ep);
   $('removed').textContent = s.removed;
@@ -792,8 +820,9 @@ function refresh() {
     span.style.width = (100 * (b - a + 1) / length()) + '%';
     $('marks').append(span)
   }
-  const sums = data.episodes.reduce((t, _, i) => {
-    const s = stats(i);
+  const exportEpisodes = data.episodes.filter(e => !data.raw || reviewed[e.index]);
+  const sums = exportEpisodes.reduce((t, e) => {
+    const s = stats(e.index);
     return {
       removed: t.removed + s.removed,
       segments: t.segments + s.segments
@@ -802,7 +831,7 @@ function refresh() {
     removed: 0,
     segments: 0
   });
-  $('total').textContent = `共 ${data.episodes.length} 条 · 删除 ${sums.removed} 帧 · 输出 ${sums.segments} 段`;
+  $('total').textContent = `${data.raw ? '已审核' : '共'} ${exportEpisodes.length} 条 · 手动删除 ${sums.removed} 帧 · 输出 ${sums.segments} 段`;
   const missing = data.episodes.filter(e => !reviewed[e.index]).map(e => e.index);
   $('coverage').textContent =
     `分工 ${assigned.length} / ${data.episodes.length} 条 · 已完成 ${data.episodes.length-missing.length} 条` +
@@ -811,9 +840,13 @@ function refresh() {
     `待检查 · ${owners[ep]||'未署名'}` : '未分工';
   $('reviewed').disabled = !!reviewed[ep];
   $('unreview').disabled = !reviewed[ep];
-  $('unassign').disabled = !assigned.includes(ep) || !!reviewed[ep] || ranges().length > 0;
-  $('export').disabled = jobRunning || sums.removed === data.total_frames || missing.length > 0 || data
-    .identity?.state !== 'done';
+  const hasFilters = (filters[ep] || []).length > 0;
+  $('unassign').disabled = !assigned.includes(ep) || !!reviewed[ep] || ranges().length > 0 || hasFilters;
+  const canExport = data.raw
+    ? sums.segments > 0
+    : !missing.length && sums.removed !== data.total_frames;
+  $('export').disabled = jobRunning || !canExport || data.identity?.state !== 'done';
+  $('export').textContent = data.raw ? '导出已完成的 Episode' : '导出新数据集';
   $('undo').disabled = !history.length;
   $('prevEpisode').disabled = adjacentEpisode(-1) === null;
   $('nextEpisode').disabled = adjacentEpisode(1) === null;
@@ -824,6 +857,73 @@ function refresh() {
       `Episode ${i} · ${reviewed[i]?'已完成':assigned.includes(i)?'待检查':'未分工'}${n?' · −'+n+' 帧':''}`;
     option.hidden = $('onlyAssigned').checked && !assigned.includes(i);
   }
+  renderFilters();
+}
+
+function renderFilters() {
+  const entries = filters[ep] || [];
+  $('filterList').replaceChildren();
+  entries.forEach(([start, end, threshold], index) => {
+    const row = document.createElement('li');
+    const jump = document.createElement('button');
+    jump.className = 'jump';
+    jump.textContent = `${start} – ${end} 帧 · ${threshold} rad`;
+    jump.onclick = action(() => { stop(); return show(start); });
+    const remove = document.createElement('button');
+    remove.className = 'icon';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', '移除筛选区间');
+    remove.onclick = () => change(ranges(), entries.filter((_, i) => i !== index));
+    row.append(jump, remove);
+    $('filterList').append(row);
+    const span = document.createElement('span');
+    span.className = 'filter-span';
+    span.style.left = (100 * start / length()) + '%';
+    span.style.width = (100 * (end - start + 1) / length()) + '%';
+    $('marks').prepend(span);
+  });
+  if (!entries.length) {
+    selectionRequest = null;
+    return;
+  }
+  const body = {dataset: data.path, episode: ep, deletions: ranges(), filters: entries};
+  const key = JSON.stringify(body);
+  if (selectionRequest?.key !== key) {
+    const request = {key, count: '…'};
+    selectionRequest = request;
+    api('/api/selection', body).then(runs => {
+      request.frames = runs.flat();
+      request.count = request.frames.length;
+      if (selectionRequest === request) $('retained').textContent = request.count;
+    }).catch(error => {
+      request.count = '—';
+      if (selectionRequest === request) {
+        $('retained').textContent = request.count;
+        message(error.message, true);
+      }
+    });
+  }
+  $('retained').textContent = selectionRequest.count;
+}
+
+function playbackFrame(target) {
+  if (!$('skip').checked) return target;
+  if (selectionRequest) {
+    const frames = selectionRequest.frames;
+    if (!frames) throw Error('请等待筛选结果');
+    let left = 0;
+    let right = frames.length;
+    while (left < right) {
+      const middle = Math.floor((left + right) / 2);
+      if (frames[middle] < target) left = middle + 1;
+      else right = middle;
+    }
+    return frames[left] ?? length();
+  }
+  for (const [start, end] of ranges()) {
+    if (target >= start && target <= end) target = end + 1;
+  }
+  return target;
 }
 async function show(target) {
   if (!data) return;
@@ -877,8 +977,14 @@ async function show(target) {
   }
 }
 async function selectEpisode() {
+  if (!data?.episodes.length) return;
   stop();
   ep = +$('episode').value;
+  if (data.raw) {
+    const capture = data.capture[ep];
+    data.fps = capture.fps;
+    renderCameras(capture.cameras);
+  }
   $('seek').max = length() - 1;
   for (const id of ['frame', 'start', 'end']) $(id).max = length() - 1;
   $('start').value = 0;
@@ -896,7 +1002,9 @@ async function install(dataset, explicitEdits) {
   if (!dataset) return;
   stop();
   data = dataset;
+  selectionRequest = null;
   edits = {};
+  filters = {};
   assigned = [];
   reviewed = {};
   owners = {};
@@ -910,10 +1018,23 @@ async function install(dataset, explicitEdits) {
   } else {
     try {
       const saved = JSON.parse(localStorage.getItem('towel-editor:' + data.path));
-      if (saved && JSON.stringify(saved.signature) === JSON.stringify(data.episodes) &&
+      if (saved && data.raw) {
+        const lookup = new Map(saved.signature.map(e => [e.source_id, e]));
+        for (const entry of data.episodes) {
+          const old = lookup.get(entry.source_id);
+          if (!old || old.revision !== entry.revision || old.length !== entry.length) continue;
+          if (saved.assigned?.includes(old.index)) assigned.push(entry.index);
+          edits[entry.index] = saved.edits?.[old.index] || [];
+          filters[entry.index] = saved.filters?.[old.index] || [];
+          reviewed[entry.index] = saved.reviewed?.[old.index];
+          owners[entry.index] = saved.owners?.[old.index];
+        }
+        $('reviewer').value = saved.reviewer || '';
+      } else if (saved && JSON.stringify(saved.signature) === JSON.stringify(data.episodes) &&
         (!saved.fingerprint || data.identity?.state !== 'done' || saved.fingerprint === data.identity
           .fingerprint)) {
         edits = saved.edits;
+        filters = saved.filters || {};
         assigned = saved.assigned || Object.keys(edits).map(Number);
         reviewed = saved.reviewed || {};
         owners = saved.owners || {};
@@ -926,19 +1047,37 @@ async function install(dataset, explicitEdits) {
     if (!data.episodes[+key]) throw Error('方案包含未知 Episode');
     edits[key] = normalize(edits[key], data.episodes[+key].length)
   }
-  $('datasetMeta').textContent = `${data.fps} FPS · ${data.total_frames.toLocaleString()} 帧`;
-  for (const id of ['scopeStart', 'scopeEnd']) $(id).max = data.episodes.length - 1;
   $('onlyAssigned').checked = false;
   identityStatus();
+  $('export').disabled = true;
+  $('coverage').textContent = '';
+  $('total').textContent = '';
   $('episode').replaceChildren();
-  for (const e of data.episodes) {
+  updateCatalogue();
+  renderCameras(data.cameras);
+  await selectEpisode();
+  stash();
+  if (data.identity?.state === 'running') action(() => waitIdentity(data.path))();
+  if (data.raw) watchRecordings(dataset);
+}
+
+function updateCatalogue() {
+  $('workspace').hidden = !data.episodes.length;
+  $('datasetMeta').textContent = `${data.raw ? data.episodes.length + ' 条' : data.fps + ' FPS'} · ${data.total_frames.toLocaleString()} 帧`;
+  for (const id of ['scopeStart', 'scopeEnd']) $(id).max = data.episodes.length - 1;
+  for (const e of data.episodes.slice($('episode').options.length)) {
     const opt = document.createElement('option');
     opt.value = e.index;
     opt.textContent = 'Episode ' + e.index;
+    if (e.source_id) opt.title = e.source_id;
     $('episode').append(opt)
   }
+}
+
+function renderCameras(keys) {
+  data.cameras = keys;
   $('cameras').replaceChildren();
-  for (const key of data.cameras) {
+  for (const key of keys) {
     const figure = document.createElement('figure'),
       img = document.createElement('img'),
       caption = document.createElement('figcaption');
@@ -948,9 +1087,33 @@ async function install(dataset, explicitEdits) {
     figure.append(img, caption);
     $('cameras').append(figure)
   }
-  await selectEpisode();
-  stash();
-  if (data.identity?.state === 'running') action(() => waitIdentity(data.path))();
+}
+
+function watchRecordings(opened) {
+  setTimeout(async () => {
+    if (data !== opened) return;
+    try {
+      const latest = await api('/api/dataset');
+      if (data !== opened) return;
+      if (!latest?.raw || latest.path !== opened.path) {
+        message('编辑器打开的目录已切换，请重新打开当前数据集', true);
+        return;
+      }
+      const previousCount = opened.episodes.length;
+      if (latest.episodes.length > previousCount) {
+        const {episodes, capture, total_frames, identity} = latest;
+        Object.assign(opened, {episodes, capture, total_frames, identity});
+        updateCatalogue();
+        identityStatus();
+        if (previousCount === 0) await selectEpisode();
+        else refresh();
+        stash();
+      }
+    } catch (error) {
+      message(error.message, true);
+    }
+    if (data === opened) watchRecordings(opened);
+  }, 2000);
 }
 $('load').onsubmit = action(async event => {
   event.preventDefault();
@@ -989,14 +1152,16 @@ $('play').onclick = action(async () => {
   playing = true;
   $('play').innerHTML = '&#10074;&#10074;';
   try {
-    if (current === length() - 1) await show(0);
+    const first = playbackFrame(current);
+    if (first >= length() || current === length() - 1) {
+      const restart = playbackFrame(0);
+      if (restart < length()) await show(restart);
+    } else if (first !== current) {
+      await show(first);
+    }
     while (playing && run === playback) {
       const begun = performance.now();
-      let target = current + 1;
-      if ($('skip').checked) {
-        for (const [a, b] of ranges())
-          if (target >= a && target <= b) target = b + 1
-      }
+      const target = playbackFrame(current + 1);
       if (target >= length()) break;
       await show(target);
       const wait = 1000 / (data.fps * +$('speed').value) - (performance.now() - begun);
@@ -1024,13 +1189,25 @@ for (const id of ['start', 'end']) $(id).oninput = () => refresh();
 $('add').onclick = action(() => {
   if (data) change([...ranges(), [+$('start').value, +$('end').value]])
 });
+$('addFilter').onclick = action(() => {
+  const start = $('start').valueAsNumber;
+  const end = $('end').valueAsNumber;
+  const threshold = $('threshold').valueAsNumber;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= length())
+    throw Error('筛选起止帧超出范围');
+  if (!Number.isFinite(threshold) || threshold <= 0) throw Error('阈值须为正数（rad）');
+  const entries = filters[ep] || [];
+  if (entries.some(([left, right]) => start <= right && end >= left))
+    throw Error('筛选区间不能重叠，请先移除已有区间');
+  change(ranges(), [...entries, [start, end, threshold]].sort((a, b) => a[0] - b[0]));
+});
 $('deleteEpisode').onclick = () => {
   if (data) change([
     [0, length() - 1]
   ])
 };
 $('clear').onclick = () => {
-  if (data) change([])
+  if (data) change([], [])
 };
 $('undo').onclick = () => {
   if (history.length) {
@@ -1038,6 +1215,7 @@ $('undo').onclick = () => {
     const previous = JSON.parse(history.pop());
     ({
       edits,
+      filters,
       assigned,
       reviewed,
       owners
@@ -1208,7 +1386,7 @@ $('unreview').onclick = () => {
   }
 };
 $('unassign').onclick = () => {
-  if (data && !reviewed[ep] && !ranges().length) {
+  if (data && !reviewed[ep] && !ranges().length && !(filters[ep] || []).length) {
     history.push(snapshot());
     assigned = assigned.filter(i => i !== ep);
     delete owners[ep];

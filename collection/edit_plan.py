@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 
 
 def normalize_ranges(ranges, length):
@@ -22,6 +23,57 @@ def normalize_ranges(ranges, length):
         else:
             merged.append([start, end])
     return merged
+
+
+def normalize_filters(filters, length):
+    if not isinstance(filters, list):
+        raise ValueError("Filter ranges must be a list")
+    checked = []
+    for item in filters:
+        if not isinstance(item, list) or len(item) != 3:
+            raise ValueError("Expected filter range [start, end, threshold_rad]")
+        start, end, threshold = item
+        normalize_ranges([[start, end]], length)
+        if type(threshold) not in (int, float) or not math.isfinite(threshold) or threshold <= 0:
+            raise ValueError("Threshold must be finite and positive (radians)")
+        checked.append([start, end, threshold])
+    checked.sort()
+    if any(a[1] >= b[0] for a, b in zip(checked, checked[1:])):
+        raise ValueError("Filter ranges must not overlap")
+    return checked
+
+
+def episode_descriptors(episodes):
+    return [dict(index=e["episode_index"], length=e["length"],
+                 **({k: e[k] for k in ("source_id", "revision")} if "source_id" in e else {}))
+            for e in episodes]
+
+
+def raw_fingerprint(descriptors):
+    return "raw:" + hashlib.sha256(json.dumps(descriptors, sort_keys=True).encode()).hexdigest()
+
+
+def rebase_raw_plan(plan, episodes):
+    """Map a saved snapshot onto the current catalogue by recording ID."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("episodes"), list):
+        raise ValueError("Invalid raw edit plan")
+    snapshot = plan["episodes"]
+    current = episode_descriptors(episodes)
+    by_id = {e["source_id"]: e for e in current}
+    indices = {}
+    matched = set()
+    for index, entry in enumerate(snapshot):
+        match = by_id.get(entry.get("source_id")) if isinstance(entry, dict) else None
+        if not match or entry != dict(match, index=index) or match["index"] in matched:
+            raise ValueError("原始录制缺失或已改变，无法载入方案")
+        indices[index] = match["index"]
+        matched.add(match["index"])
+    original = [{"episode_index": e["index"], **{k: e[k] for k in ("length", "source_id", "revision")}}
+                for e in snapshot]
+    checked = validate_plan(plan, raw_fingerprint(snapshot), original)
+    return dict(checked, episodes=current, fingerprint=raw_fingerprint(current),
+                assigned=sorted(indices[i] for i in checked["assigned"]),
+                records={str(indices[int(k)]): v for k, v in checked["records"].items()})
 
 
 def dataset_fingerprint(root, progress=None):
@@ -52,7 +104,7 @@ def validate_plan(plan, fingerprint, episodes):
         raise ValueError("需要版本 2 的协作方案；旧版方案不含数据身份信息，请在原界面核对后重新保存")
     if not fingerprint or plan.get("fingerprint") != fingerprint:
         raise ValueError("方案与当前数据集内容不一致，不能合并")
-    expected = [{"index": e["episode_index"], "length": e["length"]} for e in episodes]
+    expected = episode_descriptors(episodes)
     if plan.get("episodes") != expected:
         raise ValueError("方案的 Episode 编号或帧数不一致")
     assigned, records = plan.get("assigned"), plan.get("records")
@@ -73,6 +125,8 @@ def validate_plan(plan, fingerprint, episodes):
             "deletions": normalize_ranges(record.get("deletions"), episodes[i]["length"]),
             "reviewed": record["reviewed"], "reviewer": record["reviewer"].strip(),
         }
+        if "filters" in record:
+            checked[str(i)]["filters"] = normalize_filters(record["filters"], episodes[i]["length"])
     return {"version": 2, "fingerprint": fingerprint, "episodes": expected,
             "assigned": sorted(assigned), "records": checked}
 

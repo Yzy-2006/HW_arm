@@ -1,4 +1,4 @@
-iao# Offline LeRobot motion filtering. All thresholds are in radians.
+# Offline LeRobot motion filtering. All thresholds are in radians.
 min_joint_delta_rad: 0.02
 
 # Set individual thresholds by joint name (left_joint_1 through right_joint_7).
